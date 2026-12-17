@@ -13,8 +13,7 @@ services:
         no_proxy: ${NO_PROXY:-}
     container_name: tma-sync
     restart: unless-stopped
-    ports:
-      - "8090:8090"
+    network_mode: host
     environment:
       TZ: Europe/Paris
       WEB_HOST: "0.0.0.0"
