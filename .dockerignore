@@ -1,0 +1,10 @@
+.git
+.idea
+.venv
+__pycache__
+*.pyc
+*.iml
+logs/
+state/
+config/projects.json
+config/ze.env

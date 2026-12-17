@@ -1,0 +1,23 @@
+# IDE / Editeurs
+.idea/
+*.iml
+.vscode/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Fichiers locaux d'execution et secrets
+logs/
+state/
+reports/
+*.env
+!config/env.example
+!config/ze.example.env
+repos.conf
+processed_zips.db
+processed_zips.json
+config/projects.json
+projects-state.json

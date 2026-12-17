@@ -1,0 +1,31 @@
+version: "3.3"
+
+services:
+  tma-sync:
+    build:
+      context: .
+      args:
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        NO_PROXY: ${NO_PROXY:-}
+        http_proxy: ${HTTP_PROXY:-}
+        https_proxy: ${HTTPS_PROXY:-}
+        no_proxy: ${NO_PROXY:-}
+    container_name: tma-sync
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    environment:
+      TZ: Europe/Paris
+      WEB_HOST: "0.0.0.0"
+      WEB_PORT: "8090"
+      # Decommenter si expose derriere Nginx sous /tma-sync
+      WEB_BASE_PATH: "/tma-sync"
+      WEB_AUTH_USER: "admin"
+      WEB_AUTH_PASS: "CHANGE_ME"
+    volumes:
+      - ./config:/opt/tma-sync/config
+      - ./state:/opt/tma-sync/state
+      - ./logs:/opt/tma-sync/logs
+      # Cles SSH de l'utilisateur hote (optionnel, pour SCP/SSH et SFTP ZE)
+      - ${HOME}/.ssh:/root/.ssh:ro

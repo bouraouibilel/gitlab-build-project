@@ -1,0 +1,59 @@
+{
+  "global": {
+    "source_mode": "dumpze",
+    "dumpze_script": "scripts/ze/dumpze.sh",
+    "ze_exclude_keywords": "provisoire,prov",
+    "min_version": "",
+    "local_watch_dir": "/data/livraisons",
+    "push_mode": "gitlab_ci",
+    "remote_user": "",
+    "remote_host": "",
+    "remote_port": 22,
+    "ssh_key_path": "~/.ssh/id_ed25519",
+    "remote_incoming_dir": "/opt/gitdata/tma-import/incoming",
+    "remote_import_script": "/opt/gitdata/tma-import/import-tma-zip.sh",
+    "gitlab_url": "https://gitlab.exemple.local",
+    "gitlab_api_token": "",
+    "gitlab_ssh_base": "git@gitlab.exemple.local:applis",
+    "gitlab_ci_project_path": "devops/tma-builder",
+    "gitlab_ci_ref": "main",
+    "gitlab_insecure_tls": false,
+    "sonar_servers": [
+      {
+        "id": "sonar-1",
+        "name": "SonarQube 1",
+        "url": "https://sonar.exemple.local/sonar1",
+        "token": "",
+        "insecure_tls": false
+      },
+      {
+        "id": "sonar-2",
+        "name": "SonarQube 2",
+        "url": "https://sonar.exemple.local/sonar2",
+        "token": "",
+        "insecure_tls": false
+      }
+    ],
+    "sync_interval_minutes": 15,
+    "auto_scheduler_enabled": false
+  },
+  "projects": [
+    {
+      "id": "exemple-app",
+      "name": "exemple-app",
+      "enabled": true,
+      "ze_pattern": "/TMA/EXEMPLE_APP/*/LIVRAISONS/*_dump/*.zip",
+      "gitlab_repo_url": "git@gitlab.exemple.local:applis/exemple-app/exemple-app.git",
+      "gitlab_project_path": "applis/exemple-app/exemple-app",
+      "gitlab_trigger_token": "",
+      "auto_trigger_ci": true,
+      "default_ref": "",
+      "build_version": "",
+      "min_version": "",
+      "sonar_server_ids": ["sonar-1"],
+      "sonar_project_key": "com.exemple:exemple-app",
+      "maven_profiles": "profil1,profil2",
+      "pom_subdir": "exemple-app-parent"
+    }
+  ]
+}

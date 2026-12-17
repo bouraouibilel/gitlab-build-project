@@ -1,0 +1,444 @@
+# ==============================================================================
+# Pipeline GitLab CI/CD générique (indépendant du nom de l'application)
+# Exécute toutes les étapes sur le serveur de build distant via SSH :
+#   0. import  : Si la version n'existe pas sur GitLab, télécharge le dump ZE et le pousse vers GitLab
+#   1. build   : Clone + compilation Maven (ignoré si PIPELINE_MODE=sonar_only)
+#   2. test    : Tests unitaires + couverture JaCoCo (ignoré si PIPELINE_MODE=sonar_only)
+#   3. quality : Analyse SonarQube sur un ou plusieurs serveurs (SONAR_TARGETS)
+#   4. reports : Rapport de diff Git + Rapport des vulnérabilités SonarQube
+#   5. mantis  : Création des tickets GDA (MantisBT) avec déduplication
+# ==============================================================================
+
+workflow:
+  rules:
+    # Déclenchement via tma-sync (API), UI GitLab (Run pipeline), trigger, schedule ou tag
+    # (évite de lancer un build Maven inutile à chaque git push sur le dépôt tma-sync)
+    - if: '$CI_PIPELINE_SOURCE == "api"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "trigger"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_COMMIT_TAG'
+
+stages:
+  - import
+  - build
+  - test
+  - quality
+  - reports
+  - mantis
+  - deploy
+
+variables:
+  PIPELINE_MODE:
+    value: "full"
+    description: "'full' (Build + JaCoCo + Sonar) ou 'sonar_only' (déploie uniquement Sonar sur le build+JaCoCo existants)"
+  BUILD_VERSION:
+    value: "20271.1.0"
+    description: "Numéro de version/tag à builder (ou laissé vide pour utiliser $CI_COMMIT_TAG / $CI_COMMIT_REF_NAME)"
+  ZE_DUMP_PATH:
+    value: ""
+    description: "Chemin du dump .zip sur la ZE à importer sur GitLab si la version n'y existe pas encore"
+  PREVIOUS_VERSION:
+    value: ""
+    description: "Version/tag précédent pour le diff de code (laisser vide pour détection auto du tag précédent)"
+  SONAR_VERSION:
+    value: "sonar-1"
+    description: "Serveur SonarQube par défaut (utilisé si SONAR_TARGETS est vide)"
+  SONAR_TARGETS:
+    value: ""
+    description: "Liste multi-serveurs Sonar séparés par virgule : id|url,id2|url2 (ex: sonar-1|https://sonar.exemple.local)"
+  SONAR_PROJECT_KEY:
+    value: ""
+    description: "Clé SonarQube (laisser vide pour auto-détection groupId:artifactId depuis pom.xml)"
+  MAVEN_PROFILES:
+    value: ""
+    description: "Profils Maven optionnels séparés par des virgules (ex: profil1,profil2)"
+  POM_SUBDIR:
+    value: ""
+    description: "Sous-répertoire du pom.xml parent si le module parent n'est pas à la racine (ex: mon-appli-parent)"
+  SSH_USER:
+    value: ""
+    description: "Utilisateur SSH du serveur de build (à configurer dans CI/CD Variables)"
+  SSH_HOST:
+    value: ""
+    description: "Hôte/IP du serveur de build (à configurer dans CI/CD Variables)"
+  GIT_SSH_HOST:
+    value: ""
+    description: "Hôte/IP GitLab utilisé pour le clone SSH depuis le serveur de build (défaut: $CI_SERVER_HOST)"
+  MANTIS_DRY_RUN:
+    value: "true"
+    description: "Mettre à 'false' pour créer réellement les tickets dans GDA (MantisBT)"
+  MANTIS_MIN_SEVERITY:
+    value: "MAJOR"
+    description: "Sévérité minimale Sonar pour ouvrir un ticket (INFO, MINOR, MAJOR, CRITICAL, BLOCKER)"
+  MANTIS_CATEGORY:
+    value: "General"
+    description: "Catégorie cible dans GDA (MantisBT)"
+  SONAR_INCLUDE_HOTSPOTS:
+    value: "false"
+    description: "Inclure les Security Hotspots dans le rapport Sonar ('true'/'false')"
+  KEEP_RECENT_REPORTS:
+    value: "10"
+    description: "Nombre de dossiers de rapports conservés par application sur le serveur de build"
+  BUILD_SCRIPT_PATH: "app-build/build.sh"
+  CI_SCRIPTS_DIR: "scripts/ci"
+
+# Astuce YAML pour mutualiser la configuration SSH et les helpers
+.ssh_setup: &ssh_setup
+  before_script:
+    - eval $(ssh-agent -s)
+    - echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+    - if [ -f ~/.ssh/config ]; then chmod 600 ~/.ssh/config; fi
+    - export RESOLVED_APP_NAME="${APP_NAME:-$CI_PROJECT_NAME}"
+    - export RESOLVED_WORK_DIR="${BUILD_WORK_DIR:-/opt/gitdata/${RESOLVED_APP_NAME}}"
+    - export RESOLVED_GIT_HOST="${GIT_SSH_HOST:-$CI_SERVER_HOST}"
+    - export RESOLVED_GIT_URL="${GIT_REPO_URL:-git@${RESOLVED_GIT_HOST}:${CI_PROJECT_PATH}.git}"
+    - export TARGET_VERSION="${CI_COMMIT_TAG:-${BUILD_VERSION:-$CI_COMMIT_REF_NAME}}"
+    - |
+      emit_env() {
+        printf "export %s='%s'\n" "$1" "$(printf '%s' "$2" | sed "s/'/'\\\\''/g")"
+      }
+      resolve_sonar_token() {
+        local tid="$1"
+        local upper
+        upper="$(printf '%s' "$tid" | tr '[:lower:]-' '[:upper:]_')"
+        eval "local tok=\${SONAR_TOKEN_${upper}:-}"
+        printf '%s' "${tok:-${SONAR_TOKEN:-}}"
+      }
+      resolve_sonar_url() {
+        local tid="$1"
+        local inline_url="$2"
+        if [ -n "$inline_url" ]; then
+          printf '%s' "$inline_url"
+          return 0
+        fi
+        local upper
+        upper="$(printf '%s' "$tid" | tr '[:lower:]-' '[:upper:]_')"
+        eval "local url=\${SONAR_HOST_URL_${upper}:-}"
+        printf '%s' "${url:-${SONAR_HOST_URL:-}}"
+      }
+
+# ----------------------------------------------------
+# STAGE 0: IMPORT DUMP ZE -> GITLAB (uniquement si la version n'existe pas sur GitLab)
+# ----------------------------------------------------
+import_dump_job:
+  stage: import
+  <<: *ssh_setup
+  rules:
+    - if: '$PIPELINE_MODE == "sonar_only"'
+      when: never
+    - when: on_success
+  script:
+    - ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}/scripts"
+    - scp -F /dev/null -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/scripts/ze/dumpze.sh ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/dumpze.sh
+    - scp -F /dev/null -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/scripts/remote/import-tma-zip.sh ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/import-tma-zip.sh
+    - ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "chmod +x ${RESOLVED_WORK_DIR}/scripts/dumpze.sh ${RESOLVED_WORK_DIR}/scripts/import-tma-zip.sh"
+    - echo "Vérification de la présence de ${TARGET_VERSION} dans ${RESOLVED_GIT_URL}..."
+    - |
+      {
+        emit_env RESOLVED_WORK_DIR "${RESOLVED_WORK_DIR}"
+        emit_env GIT_REPO_URL "${RESOLVED_GIT_URL}"
+        emit_env TARGET_VERSION "${TARGET_VERSION}"
+        emit_env ZE_DUMP_PATH "${ZE_DUMP_PATH:-}"
+        emit_env ZE_SFTP_HOST "${ZE_SFTP_HOST:-}"
+        emit_env ZE_SFTP_PORT "${ZE_SFTP_PORT:-822}"
+        emit_env ZE_SFTP_USER "${ZE_SFTP_USER:-}"
+        emit_env ZE_SFTP_PASSWORD "${ZE_SFTP_PASSWORD:-}"
+        emit_env ZE_SSH_KEY_PATH "${ZE_SSH_KEY_PATH:-}"
+        emit_env ZE_CONFIG_FILE "${ZE_CONFIG_FILE:-/opt/gitdata/tma-import/ze.env}"
+        cat <<'EOF'
+      set -euo pipefail
+      if git ls-remote --tags --heads "${GIT_REPO_URL}" "${TARGET_VERSION}" "v${TARGET_VERSION}" | grep -q .; then
+        echo "Version ${TARGET_VERSION} déjà présente sur GitLab (${GIT_REPO_URL}) — chargement du dump ZE ignoré."
+        exit 0
+      fi
+
+      echo "Version ${TARGET_VERSION} absente de GitLab (${GIT_REPO_URL})."
+      if [ -z "${ZE_DUMP_PATH}" ]; then
+        echo "Erreur : la version ${TARGET_VERSION} n'existe pas sur GitLab et aucun ZE_DUMP_PATH n'a été fourni." >&2
+        exit 1
+      fi
+
+      TMP_DIR="$(mktemp -d /tmp/tma_import_XXXXXX)"
+      trap 'rm -rf "${TMP_DIR}"' EXIT
+      cd "${TMP_DIR}"
+
+      echo "Téléchargement du dump ZE : ${ZE_DUMP_PATH}"
+      bash "${RESOLVED_WORK_DIR}/scripts/dumpze.sh" "${ZE_DUMP_PATH}"
+
+      DUMP_FILE="${TMP_DIR}/$(basename "${ZE_DUMP_PATH}")"
+      if [ ! -f "${DUMP_FILE}" ]; then
+        DUMP_FILE="$(find "${TMP_DIR}" -maxdepth 1 -name '*.zip' | head -n 1 || true)"
+      fi
+      if [ -z "${DUMP_FILE}" ] || [ ! -f "${DUMP_FILE}" ]; then
+        echo "Erreur : aucun fichier .zip téléchargé depuis la ZE dans ${TMP_DIR}." >&2
+        exit 1
+      fi
+
+      echo "Import et push vers GitLab (${GIT_REPO_URL})..."
+      GITLAB_SINGLE_REPO_URL="${GIT_REPO_URL}" bash "${RESOLVED_WORK_DIR}/scripts/import-tma-zip.sh" "${DUMP_FILE}"
+      echo "Import ZE terminé avec succès pour ${TARGET_VERSION}."
+      EOF
+      } | ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
+
+# ----------------------------------------------------
+# STAGE 1: BUILD (sur serveur de build — ignoré si PIPELINE_MODE=sonar_only)
+# ----------------------------------------------------
+build_job:
+  stage: build
+  <<: *ssh_setup
+  rules:
+    - if: '$PIPELINE_MODE == "sonar_only"'
+      when: never
+    - when: on_success
+  script:
+    - ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}"
+    - scp -F /dev/null -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${BUILD_SCRIPT_PATH} ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/build.sh
+    - ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "chmod +x ${RESOLVED_WORK_DIR}/build.sh"
+    - echo "Lancement du build pour ${RESOLVED_APP_NAME} (${TARGET_VERSION})..."
+    - |
+      {
+        emit_env APP_NAME "${RESOLVED_APP_NAME}"
+        emit_env BUILD_WORK_DIR "${RESOLVED_WORK_DIR}"
+        emit_env GIT_REPO_URL "${RESOLVED_GIT_URL}"
+        emit_env MAVEN_PROFILES "${MAVEN_PROFILES}"
+        emit_env POM_SUBDIR "${POM_SUBDIR}"
+        emit_env TARGET_VERSION "${TARGET_VERSION}"
+        emit_env SONAR_VERSION "${SONAR_VERSION}"
+        cat <<'EOF'
+      set -euo pipefail
+      cd "${BUILD_WORK_DIR}"
+      source ./build.sh "${TARGET_VERSION}" build "${SONAR_VERSION}"
+      EOF
+      } | ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
+
+# ----------------------------------------------------
+# STAGE 2: JACOCO (sur serveur de build — ignoré si PIPELINE_MODE=sonar_only)
+# ----------------------------------------------------
+jacoco_job:
+  stage: test
+  <<: *ssh_setup
+  rules:
+    - if: '$PIPELINE_MODE == "sonar_only"'
+      when: never
+    - when: on_success
+  script:
+    - echo "Exécution du rapport JaCoCo pour ${RESOLVED_APP_NAME} (${TARGET_VERSION})..."
+    - |
+      {
+        emit_env APP_NAME "${RESOLVED_APP_NAME}"
+        emit_env BUILD_WORK_DIR "${RESOLVED_WORK_DIR}"
+        emit_env MAVEN_PROFILES "${MAVEN_PROFILES}"
+        emit_env POM_SUBDIR "${POM_SUBDIR}"
+        emit_env TARGET_VERSION "${TARGET_VERSION}"
+        emit_env SONAR_VERSION "${SONAR_VERSION}"
+        cat <<'EOF'
+      set -euo pipefail
+      cd "${BUILD_WORK_DIR}"
+      source ./build.sh "${TARGET_VERSION}" jacoco "${SONAR_VERSION}"
+      EOF
+      } | ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
+
+# ----------------------------------------------------
+# STAGE 3: SONAR (multi-serveurs sans refaire le build ni JaCoCo)
+# ----------------------------------------------------
+sonar_job:
+  stage: quality
+  <<: *ssh_setup
+  script:
+    - ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}"
+    - scp -F /dev/null -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${BUILD_SCRIPT_PATH} ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/build.sh
+    - ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "chmod +x ${RESOLVED_WORK_DIR}/build.sh"
+    - TARGET_LIST="${SONAR_TARGETS:-$SONAR_VERSION}"
+    - |
+      IFS=','
+      for raw_target in ${TARGET_LIST}; do
+        t_id="${raw_target%%|*}"
+        t_url=""
+        case "$raw_target" in
+          *\|*) t_url="${raw_target#*|}" ;;
+        esac
+        RESOLVED_SONAR_URL="$(resolve_sonar_url "$t_id" "$t_url")"
+        RESOLVED_SONAR_TOKEN="$(resolve_sonar_token "$t_id")"
+        echo "[SONAR_STEP:START:${t_id}] Analyse SonarQube pour ${RESOLVED_APP_NAME} -> ${t_id} (${RESOLVED_SONAR_URL})..."
+        if {
+          emit_env APP_NAME "${RESOLVED_APP_NAME}"
+          emit_env BUILD_WORK_DIR "${RESOLVED_WORK_DIR}"
+          emit_env MAVEN_PROFILES "${MAVEN_PROFILES}"
+          emit_env POM_SUBDIR "${POM_SUBDIR}"
+          emit_env SONAR_PROJECT_KEY "${SONAR_PROJECT_KEY}"
+          emit_env SONAR_HOST_URL "${RESOLVED_SONAR_URL}"
+          emit_env SONAR_TOKEN "${RESOLVED_SONAR_TOKEN}"
+          emit_env CI_PROJECT_PATH_SLUG "${CI_PROJECT_PATH_SLUG}"
+          emit_env TARGET_VERSION "${TARGET_VERSION}"
+          emit_env TARGET_SONAR_ID "${t_id}"
+          cat <<'EOF'
+      set -euo pipefail
+      cd "${BUILD_WORK_DIR}"
+      source ./build.sh "${TARGET_VERSION}" sonar "${TARGET_SONAR_ID}"
+      EOF
+        } | ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s; then
+          echo "[SONAR_STEP:SUCCESS:${t_id}] Analyse SonarQube terminée pour ${t_id}"
+        else
+          echo "[SONAR_STEP:FAILED:${t_id}] Échec analyse SonarQube pour ${t_id}"
+          exit 1
+        fi
+      done
+
+# ----------------------------------------------------
+# STAGE 4a: RAPPORT DIFF DE CODE (sur serveur de build — ignoré si PIPELINE_MODE=sonar_only)
+# ----------------------------------------------------
+diff_report_job:
+  stage: reports
+  <<: *ssh_setup
+  rules:
+    - if: '$PIPELINE_MODE == "sonar_only"'
+      when: never
+    - when: on_success
+  script:
+    - REMOTE_GIT_DIR="${RESOLVED_WORK_DIR}/${RESOLVED_APP_NAME}-${TARGET_VERSION}"
+    - REMOTE_REPORT_DIR="${RESOLVED_WORK_DIR}/reports/${CI_PIPELINE_ID}"
+    - ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}/scripts ${REMOTE_REPORT_DIR}"
+    - scp -F /dev/null -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${CI_SCRIPTS_DIR}/generate-diff-report.py ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/generate-diff-report.py
+    - echo "Génération du rapport de diff dans ${REMOTE_GIT_DIR} sur ${SSH_HOST}..."
+    - |
+      {
+        emit_env REMOTE_GIT_DIR "${REMOTE_GIT_DIR}"
+        emit_env CI_COMMIT_REF_NAME "${TARGET_VERSION}"
+        emit_env PREVIOUS_VERSION "${PREVIOUS_VERSION}"
+        emit_env TARGET_VERSION "${TARGET_VERSION}"
+        emit_env RESOLVED_WORK_DIR "${RESOLVED_WORK_DIR}"
+        emit_env REMOTE_REPORT_DIR "${REMOTE_REPORT_DIR}"
+        cat <<'EOF'
+      set -euo pipefail
+      cd "${REMOTE_GIT_DIR}"
+      BASE_ARG=""
+      if [ -n "${PREVIOUS_VERSION}" ]; then
+        BASE_ARG="--base ${PREVIOUS_VERSION}"
+      fi
+      python3 "${RESOLVED_WORK_DIR}/scripts/generate-diff-report.py" ${BASE_ARG} --target "${TARGET_VERSION}" --output-dir "${REMOTE_REPORT_DIR}"
+      EOF
+      } | ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
+    - mkdir -p reports
+    - scp -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST}:${REMOTE_REPORT_DIR}/diff-report.* reports/
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - reports/diff-report.html
+      - reports/diff-report.md
+      - reports/diff-report.json
+
+# ----------------------------------------------------
+# STAGE 4b: RAPPORT VULNÉRABILITÉS SONARQUBE (multi-serveurs sur serveur de build)
+# ----------------------------------------------------
+sonar_vulnerabilities_job:
+  stage: reports
+  <<: *ssh_setup
+  script:
+    - REMOTE_GIT_DIR="${RESOLVED_WORK_DIR}/${RESOLVED_APP_NAME}-${TARGET_VERSION}"
+    - REMOTE_REPORT_DIR="${RESOLVED_WORK_DIR}/reports/${CI_PIPELINE_ID}"
+    - ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}/scripts ${REMOTE_REPORT_DIR}"
+    - scp -F /dev/null -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${CI_SCRIPTS_DIR}/sonar-vulnerabilities-report.py ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/sonar-vulnerabilities-report.py
+    - TARGET_LIST="${SONAR_TARGETS:-$SONAR_VERSION}"
+    - PRIMARY_COPIED="false"
+    - |
+      IFS=','
+      for raw_target in ${TARGET_LIST}; do
+        t_id="${raw_target%%|*}"
+        t_url=""
+        case "$raw_target" in
+          *\|*) t_url="${raw_target#*|}" ;;
+        esac
+        RESOLVED_SONAR_URL="$(resolve_sonar_url "$t_id" "$t_url")"
+        RESOLVED_SONAR_TOKEN="$(resolve_sonar_token "$t_id")"
+        echo "Extraction vulnérabilités SonarQube -> ${t_id} (${RESOLVED_SONAR_URL})..."
+        {
+          emit_env SONAR_PROJECT_KEY "${SONAR_PROJECT_KEY}"
+          emit_env REMOTE_GIT_DIR "${REMOTE_GIT_DIR}"
+          emit_env CI_PROJECT_PATH_SLUG "${CI_PROJECT_PATH_SLUG}"
+          emit_env SONAR_HOST_URL "${RESOLVED_SONAR_URL}"
+          emit_env SONAR_TOKEN "${RESOLVED_SONAR_TOKEN}"
+          emit_env CI_COMMIT_SHA "${CI_COMMIT_SHA:-}"
+          emit_env CI_COMMIT_REF_NAME "${TARGET_VERSION}"
+          emit_env RESOLVED_WORK_DIR "${RESOLVED_WORK_DIR}"
+          emit_env REMOTE_REPORT_DIR "${REMOTE_REPORT_DIR}"
+          emit_env TARGET_SONAR_ID "${t_id}"
+          emit_env SONAR_INCLUDE_HOTSPOTS "${SONAR_INCLUDE_HOTSPOTS}"
+          emit_env PRIMARY_COPIED "${PRIMARY_COPIED}"
+          cat <<'EOF'
+      set -euo pipefail
+      RESOLVED_KEY="${SONAR_PROJECT_KEY}"
+      if [ -z "${RESOLVED_KEY}" ] && [ -f "${REMOTE_GIT_DIR}/pom.xml" ]; then
+        RESOLVED_KEY="$(python3 -c "import sys,xml.etree.ElementTree as ET; r=ET.parse(sys.argv[1]).getroot(); t=lambda e,n: next(((c.text or '').strip() for c in e if c.tag.split('}')[-1]==n),''); g=t(r,'groupId') or next((t(c,'groupId') for c in r if c.tag.split('}')[-1]=='parent'),''); a=t(r,'artifactId'); print(f'{g}:{a}' if g and a else '')" "${REMOTE_GIT_DIR}/pom.xml")"
+      fi
+      export SONAR_PROJECT_KEY="${RESOLVED_KEY:-${CI_PROJECT_PATH_SLUG}}"
+      HOTSPOTS_FLAG=""
+      if [ "${SONAR_INCLUDE_HOTSPOTS}" = "true" ]; then
+        HOTSPOTS_FLAG="--include-hotspots"
+      fi
+      SUB_DIR="${REMOTE_REPORT_DIR}/sonar-${TARGET_SONAR_ID}"
+      mkdir -p "${SUB_DIR}"
+      python3 "${RESOLVED_WORK_DIR}/scripts/sonar-vulnerabilities-report.py" --wait-ce ${HOTSPOTS_FLAG} --output-dir "${SUB_DIR}"
+      if [ "${PRIMARY_COPIED}" = "false" ]; then
+        cp "${SUB_DIR}"/sonar-vulnerabilities.* "${REMOTE_REPORT_DIR}/"
+      fi
+      EOF
+        } | ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
+        PRIMARY_COPIED="true"
+      done
+    - mkdir -p reports
+    - scp -r -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST}:${REMOTE_REPORT_DIR}/* reports/
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - reports/
+
+# ----------------------------------------------------
+# STAGE 5: CRÉATION TICKETS MANTISBT (sur serveur de build)
+# ----------------------------------------------------
+mantis_tickets_job:
+  stage: mantis
+  <<: *ssh_setup
+  script:
+    - REMOTE_REPORT_DIR="${RESOLVED_WORK_DIR}/reports/${CI_PIPELINE_ID}"
+    - ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}/scripts ${REMOTE_REPORT_DIR}"
+    - scp -F /dev/null -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${CI_SCRIPTS_DIR}/sync-mantis-tickets.py ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/sync-mantis-tickets.py
+    - echo "Synchronisation des vulnérabilités vers GDA (MantisBT) depuis ${SSH_HOST}..."
+    - |
+      {
+        emit_env MANTIS_URL "${MANTIS_URL}"
+        emit_env MANTIS_API_TOKEN "${MANTIS_API_TOKEN}"
+        emit_env MANTIS_PROJECT_ID "${MANTIS_PROJECT_ID}"
+        emit_env MANTIS_CATEGORY "${MANTIS_CATEGORY}"
+        emit_env MANTIS_MIN_SEVERITY "${MANTIS_MIN_SEVERITY}"
+        emit_env MANTIS_DRY_RUN "${MANTIS_DRY_RUN}"
+        emit_env CI_PIPELINE_URL "${CI_PIPELINE_URL:-}"
+        emit_env CI_COMMIT_SHA "${CI_COMMIT_SHA:-}"
+        emit_env CI_COMMIT_REF_NAME "${TARGET_VERSION}"
+        emit_env RESOLVED_WORK_DIR "${RESOLVED_WORK_DIR}"
+        emit_env REMOTE_REPORT_DIR "${REMOTE_REPORT_DIR}"
+        emit_env KEEP_RECENT_REPORTS "${KEEP_RECENT_REPORTS}"
+        cat <<'EOF'
+      set -euo pipefail
+      DRY_RUN_FLAG=""
+      if [ "${MANTIS_DRY_RUN}" = "true" ]; then
+        DRY_RUN_FLAG="--dry-run"
+      fi
+      python3 "${RESOLVED_WORK_DIR}/scripts/sync-mantis-tickets.py" \
+        --report "${REMOTE_REPORT_DIR}/sonar-vulnerabilities.json" \
+        ${DRY_RUN_FLAG} \
+        --output "${REMOTE_REPORT_DIR}/mantis-sync-summary.json"
+      if [[ "${KEEP_RECENT_REPORTS}" =~ ^[0-9]+$ ]] && [ "${KEEP_RECENT_REPORTS}" -gt 0 ]; then
+        ls -1dt "${RESOLVED_WORK_DIR}/reports/"* 2>/dev/null | tail -n +"$((KEEP_RECENT_REPORTS + 1))" | xargs -r rm -rf || true
+      fi
+      EOF
+      } | ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
+    - mkdir -p reports
+    - scp -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST}:${REMOTE_REPORT_DIR}/mantis-sync-summary.json reports/
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - reports/mantis-sync-summary.json
