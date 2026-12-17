@@ -86,23 +86,23 @@ variables:
 # Astuce YAML pour mutualiser la configuration SSH et les helpers
 .ssh_setup: &ssh_setup
   before_script:
-    - eval $(ssh-agent -s)
     - |
-      if [ -z "${SSH_PRIVATE_KEY:-}" ]; then
-        echo "Erreur : variable CI SSH_PRIVATE_KEY vide (vérifier Settings -> CI/CD -> Variables et l'option Protected)." >&2
-        exit 1
-      fi
       if [ -z "${SSH_USER:-}" ] || [ -z "${SSH_HOST:-}" ]; then
         echo "Erreur : variables CI SSH_USER et SSH_HOST requises (Settings -> CI/CD -> Variables)." >&2
         exit 1
       fi
-      if [ -f "${SSH_PRIVATE_KEY}" ]; then
-        chmod 600 "${SSH_PRIVATE_KEY}"
-        ssh-add "${SSH_PRIVATE_KEY}"
-      elif printf '%s' "${SSH_PRIVATE_KEY}" | grep -q "BEGIN .*PRIVATE KEY"; then
-        printf '%s\n' "${SSH_PRIVATE_KEY}" | tr -d '\r' | ssh-add -
+      if [ -n "${SSH_PRIVATE_KEY:-}" ]; then
+        eval $(ssh-agent -s)
+        if [ -f "${SSH_PRIVATE_KEY}" ]; then
+          chmod 600 "${SSH_PRIVATE_KEY}"
+          ssh-add "${SSH_PRIVATE_KEY}"
+        elif printf '%s' "${SSH_PRIVATE_KEY}" | grep -q "BEGIN .*PRIVATE KEY"; then
+          printf '%s\n' "${SSH_PRIVATE_KEY}" | tr -d '\r' | ssh-add -
+        else
+          printf '%s' "${SSH_PRIVATE_KEY}" | base64 -d | tr -d '\r' | ssh-add -
+        fi
       else
-        printf '%s' "${SSH_PRIVATE_KEY}" | base64 -d | tr -d '\r' | ssh-add -
+        echo "Info : SSH_PRIVATE_KEY non définie — utilisation de la clé SSH locale du runner (~/.ssh)."
       fi
     - if [ -f ~/.ssh/config ]; then chmod 600 ~/.ssh/config; fi
     - export RESOLVED_APP_NAME="${APP_NAME:-$CI_PROJECT_NAME}"
