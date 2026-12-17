@@ -145,10 +145,10 @@ import_dump_job:
       when: never
     - when: on_success
   script:
-    - ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}/scripts"
-    - scp -F /dev/null -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/scripts/ze/dumpze.sh ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/dumpze.sh
-    - scp -F /dev/null -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/scripts/remote/import-tma-zip.sh ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/import-tma-zip.sh
-    - ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "chmod +x ${RESOLVED_WORK_DIR}/scripts/dumpze.sh ${RESOLVED_WORK_DIR}/scripts/import-tma-zip.sh"
+    - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}/scripts"
+    - scp -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/scripts/ze/dumpze.sh ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/dumpze.sh
+    - scp -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/scripts/remote/import-tma-zip.sh ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/import-tma-zip.sh
+    - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "chmod +x ${RESOLVED_WORK_DIR}/scripts/dumpze.sh ${RESOLVED_WORK_DIR}/scripts/import-tma-zip.sh"
     - echo "Vérification de la présence de ${TARGET_VERSION} dans ${RESOLVED_GIT_URL}..."
     - |
       {
@@ -195,7 +195,7 @@ import_dump_job:
       GITLAB_SINGLE_REPO_URL="${GIT_REPO_URL}" bash "${RESOLVED_WORK_DIR}/scripts/import-tma-zip.sh" "${DUMP_FILE}"
       echo "Import ZE terminé avec succès pour ${TARGET_VERSION}."
       EOF
-      } | ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
+      } | ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
 
 # ----------------------------------------------------
 # STAGE 1: BUILD (sur serveur de build — ignoré si PIPELINE_MODE=sonar_only)
@@ -208,9 +208,9 @@ build_job:
       when: never
     - when: on_success
   script:
-    - ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}"
-    - scp -F /dev/null -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${BUILD_SCRIPT_PATH} ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/build.sh
-    - ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "chmod +x ${RESOLVED_WORK_DIR}/build.sh"
+    - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}"
+    - scp -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${BUILD_SCRIPT_PATH} ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/build.sh
+    - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "chmod +x ${RESOLVED_WORK_DIR}/build.sh"
     - echo "Lancement du build pour ${RESOLVED_APP_NAME} (${TARGET_VERSION})..."
     - |
       {
@@ -226,7 +226,7 @@ build_job:
       cd "${BUILD_WORK_DIR}"
       source ./build.sh "${TARGET_VERSION}" build "${SONAR_VERSION}"
       EOF
-      } | ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
+      } | ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
 
 # ----------------------------------------------------
 # STAGE 2: JACOCO (sur serveur de build — ignoré si PIPELINE_MODE=sonar_only)
@@ -253,7 +253,7 @@ jacoco_job:
       cd "${BUILD_WORK_DIR}"
       source ./build.sh "${TARGET_VERSION}" jacoco "${SONAR_VERSION}"
       EOF
-      } | ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
+      } | ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
 
 # ----------------------------------------------------
 # STAGE 3: SONAR (multi-serveurs sans refaire le build ni JaCoCo)
@@ -262,9 +262,9 @@ sonar_job:
   stage: quality
   <<: *ssh_setup
   script:
-    - ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}"
-    - scp -F /dev/null -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${BUILD_SCRIPT_PATH} ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/build.sh
-    - ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "chmod +x ${RESOLVED_WORK_DIR}/build.sh"
+    - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}"
+    - scp -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${BUILD_SCRIPT_PATH} ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/build.sh
+    - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "chmod +x ${RESOLVED_WORK_DIR}/build.sh"
     - TARGET_LIST="${SONAR_TARGETS:-$SONAR_VERSION}"
     - |
       IFS=','
@@ -293,7 +293,7 @@ sonar_job:
       cd "${BUILD_WORK_DIR}"
       source ./build.sh "${TARGET_VERSION}" sonar "${TARGET_SONAR_ID}"
       EOF
-        } | ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s; then
+        } | ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s; then
           echo "[SONAR_STEP:SUCCESS:${t_id}] Analyse SonarQube terminée pour ${t_id}"
         else
           echo "[SONAR_STEP:FAILED:${t_id}] Échec analyse SonarQube pour ${t_id}"
@@ -314,8 +314,8 @@ diff_report_job:
   script:
     - REMOTE_GIT_DIR="${RESOLVED_WORK_DIR}/${RESOLVED_APP_NAME}-${TARGET_VERSION}"
     - REMOTE_REPORT_DIR="${RESOLVED_WORK_DIR}/reports/${CI_PIPELINE_ID}"
-    - ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}/scripts ${REMOTE_REPORT_DIR}"
-    - scp -F /dev/null -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${CI_SCRIPTS_DIR}/generate-diff-report.py ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/generate-diff-report.py
+    - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}/scripts ${REMOTE_REPORT_DIR}"
+    - scp -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${CI_SCRIPTS_DIR}/generate-diff-report.py ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/generate-diff-report.py
     - echo "Génération du rapport de diff dans ${REMOTE_GIT_DIR} sur ${SSH_HOST}..."
     - |
       {
@@ -334,9 +334,9 @@ diff_report_job:
       fi
       python3 "${RESOLVED_WORK_DIR}/scripts/generate-diff-report.py" ${BASE_ARG} --target "${TARGET_VERSION}" --output-dir "${REMOTE_REPORT_DIR}"
       EOF
-      } | ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
+      } | ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
     - mkdir -p reports
-    - scp -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST}:${REMOTE_REPORT_DIR}/diff-report.* reports/
+    - scp -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST}:${REMOTE_REPORT_DIR}/diff-report.* reports/
   artifacts:
     when: always
     expire_in: 30 days
@@ -354,8 +354,8 @@ sonar_vulnerabilities_job:
   script:
     - REMOTE_GIT_DIR="${RESOLVED_WORK_DIR}/${RESOLVED_APP_NAME}-${TARGET_VERSION}"
     - REMOTE_REPORT_DIR="${RESOLVED_WORK_DIR}/reports/${CI_PIPELINE_ID}"
-    - ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}/scripts ${REMOTE_REPORT_DIR}"
-    - scp -F /dev/null -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${CI_SCRIPTS_DIR}/sonar-vulnerabilities-report.py ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/sonar-vulnerabilities-report.py
+    - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}/scripts ${REMOTE_REPORT_DIR}"
+    - scp -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${CI_SCRIPTS_DIR}/sonar-vulnerabilities-report.py ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/sonar-vulnerabilities-report.py
     - TARGET_LIST="${SONAR_TARGETS:-$SONAR_VERSION}"
     - PRIMARY_COPIED="false"
     - |
@@ -400,11 +400,11 @@ sonar_vulnerabilities_job:
         cp "${SUB_DIR}"/sonar-vulnerabilities.* "${REMOTE_REPORT_DIR}/"
       fi
       EOF
-        } | ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
+        } | ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
         PRIMARY_COPIED="true"
       done
     - mkdir -p reports
-    - scp -r -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST}:${REMOTE_REPORT_DIR}/* reports/
+    - scp -r -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST}:${REMOTE_REPORT_DIR}/* reports/
   artifacts:
     when: always
     expire_in: 30 days
@@ -419,8 +419,8 @@ mantis_tickets_job:
   <<: *ssh_setup
   script:
     - REMOTE_REPORT_DIR="${RESOLVED_WORK_DIR}/reports/${CI_PIPELINE_ID}"
-    - ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}/scripts ${REMOTE_REPORT_DIR}"
-    - scp -F /dev/null -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${CI_SCRIPTS_DIR}/sync-mantis-tickets.py ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/sync-mantis-tickets.py
+    - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}/scripts ${REMOTE_REPORT_DIR}"
+    - scp -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${CI_SCRIPTS_DIR}/sync-mantis-tickets.py ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/sync-mantis-tickets.py
     - echo "Synchronisation des vulnérabilités vers GDA (MantisBT) depuis ${SSH_HOST}..."
     - |
       {
@@ -450,9 +450,9 @@ mantis_tickets_job:
         ls -1dt "${RESOLVED_WORK_DIR}/reports/"* 2>/dev/null | tail -n +"$((KEEP_RECENT_REPORTS + 1))" | xargs -r rm -rf || true
       fi
       EOF
-      } | ssh -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
+      } | ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
     - mkdir -p reports
-    - scp -F /dev/null -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST}:${REMOTE_REPORT_DIR}/mantis-sync-summary.json reports/
+    - scp -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST}:${REMOTE_REPORT_DIR}/mantis-sync-summary.json reports/
   artifacts:
     when: always
     expire_in: 30 days
