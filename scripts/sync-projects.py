@@ -1592,6 +1592,8 @@ def fetch_gitlab_pipeline_status(
         import_step["status"] = _normalize_gitlab_status(import_job.get("status"))
         import_step["web_url"] = import_job.get("web_url") or ""
         import_step["duration"] = import_job.get("duration")
+    elif import_step and jobs_by_name:
+        import_step["status"] = "skipped"
 
     # 1. Build
     build_step = next((st for st in steps if st.get("kind") == "build"), None)

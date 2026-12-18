@@ -143,6 +143,8 @@ import_dump_job:
   rules:
     - if: '$PIPELINE_MODE == "sonar_only"'
       when: never
+    - if: '$ZE_DUMP_PATH == "" || $ZE_DUMP_PATH == null'
+      when: never
     - when: on_success
   script:
     - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}/scripts"
@@ -164,7 +166,7 @@ import_dump_job:
         emit_env ZE_CONFIG_FILE "${ZE_CONFIG_FILE:-/opt/gitdata/tma-import/ze.env}"
         cat <<'EOF'
       set -euo pipefail
-      if git ls-remote --tags --heads "${GIT_REPO_URL}" "${TARGET_VERSION}" "v${TARGET_VERSION}" | grep -q .; then
+      if git ls-remote --tags --heads "${GIT_REPO_URL}" "${TARGET_VERSION}" "v${TARGET_VERSION}" "*-${TARGET_VERSION}" "*_${TARGET_VERSION}" | grep -q .; then
         echo "Version ${TARGET_VERSION} déjà présente sur GitLab (${GIT_REPO_URL}) — chargement du dump ZE ignoré."
         exit 0
       fi
