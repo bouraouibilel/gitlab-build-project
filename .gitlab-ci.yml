@@ -430,7 +430,7 @@ sonar_vulnerabilities_job:
       fi
       SUB_DIR="${REMOTE_REPORT_DIR}/sonar-${TARGET_SONAR_ID}"
       mkdir -p "${SUB_DIR}"
-      python3 "${RESOLVED_WORK_DIR}/scripts/sonar-vulnerabilities-report.py" --wait-ce ${HOTSPOTS_FLAG} --output-dir "${SUB_DIR}"
+      python3 "${RESOLVED_WORK_DIR}/scripts/sonar-vulnerabilities-report.py" --wait-ce --insecure ${HOTSPOTS_FLAG} --output-dir "${SUB_DIR}"
       if [ "${PRIMARY_COPIED}" = "false" ]; then
         cp "${SUB_DIR}"/sonar-vulnerabilities.* "${REMOTE_REPORT_DIR}/"
       fi

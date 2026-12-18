@@ -16,6 +16,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Dict, Optional
 
 SEVERITY_RANK = {"INFO": 0, "MINOR": 1, "MAJOR": 2, "CRITICAL": 3, "BLOCKER": 4}
 
@@ -44,8 +45,8 @@ def mantis_request(
     token: str,
     method: str,
     endpoint: str,
-    payload: dict | None = None,
-    params: dict | None = None,
+    payload: Optional[dict] = None,
+    params: Optional[dict] = None,
     insecure: bool = False,
 ) -> dict:
     url = f"{base_url.rstrip('/')}{endpoint}"
@@ -75,12 +76,12 @@ def mantis_request(
 
 def fetch_existing_sonar_keys(
     base_url: str, token: str, project_id: str, insecure: bool, max_pages: int = 500
-) -> dict[str, int]:
+) -> Dict[str, int]:
     """
     Retourne un dictionnaire {sonar_key: mantis_issue_id} pour tous les tickets existants
     du projet MantisBT contenant le marqueur [SONAR:<key>].
     """
-    existing: dict[str, int] = {}
+    existing: Dict[str, int] = {}
     page_size = 100
 
     for page in range(1, max_pages + 1):
@@ -205,7 +206,7 @@ def main() -> int:
         )
         return 1
 
-    existing_keys: dict[str, int] = {}
+    existing_keys: Dict[str, int] = {}
     if args.mantis_url and args.mantis_token and args.project_id:
         print(f"[INFO] Recuperation des tickets existants sur MantisBT (projet {args.project_id}) ...")
         existing_keys = fetch_existing_sonar_keys(

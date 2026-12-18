@@ -18,6 +18,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Dict, List, Optional
 
 
 def sonar_get(base_url: str, token: str, endpoint: str, params: dict, insecure: bool = False) -> dict:
@@ -91,11 +92,11 @@ def fetch_vulnerabilities(
     base_url: str,
     token: str,
     project_key: str,
-    branch: str | None,
-    severities: str | None,
+    branch: Optional[str],
+    severities: Optional[str],
     statuses: str,
     insecure: bool,
-) -> list[dict]:
+) -> List[dict]:
     items = []
     page = 1
     page_size = 500
@@ -153,9 +154,9 @@ def fetch_hotspots(
     base_url: str,
     token: str,
     project_key: str,
-    branch: str | None,
+    branch: Optional[str],
     insecure: bool,
-) -> list[dict]:
+) -> List[dict]:
     items = []
     page = 1
     page_size = 500
@@ -210,7 +211,7 @@ def fetch_hotspots(
     return items
 
 
-def write_csv(path: Path, findings: list[dict]) -> None:
+def write_csv(path: Path, findings: List[dict]) -> None:
     fieldnames = ["key", "type", "severity", "status", "rule", "file", "line", "message", "creationDate", "url"]
     with path.open("w", newline="", encoding="utf-8-sig") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames, delimiter=";")
@@ -343,7 +344,7 @@ def main() -> int:
     sev_order = {"BLOCKER": 0, "CRITICAL": 1, "MAJOR": 2, "MINOR": 3, "INFO": 4}
     findings.sort(key=lambda x: (sev_order.get(x["severity"], 99), x["file"], x.get("line") or 0))
 
-    by_sev: dict[str, int] = {}
+    by_sev: Dict[str, int] = {}
     for item in findings:
         s = item["severity"]
         by_sev[s] = by_sev.get(s, 0) + 1

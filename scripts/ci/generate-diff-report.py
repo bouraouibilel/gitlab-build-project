@@ -13,15 +13,17 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Dict, List, Optional
 
 ZERO_SHA = "0000000000000000000000000000000000000000"
 
 
-def run_git(args: list[str], check: bool = True) -> str:
+def run_git(args: List[str], check: bool = True) -> str:
     result = subprocess.run(
         ["git", *args],
-        capture_output=True,
-        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
         encoding="utf-8",
         errors="replace",
     )
@@ -30,7 +32,7 @@ def run_git(args: list[str], check: bool = True) -> str:
     return result.stdout.strip()
 
 
-def resolve_base_ref(explicit_base: str | None, target: str) -> str | None:
+def resolve_base_ref(explicit_base: Optional[str], target: str) -> Optional[str]:
     if explicit_base:
         return explicit_base
 
@@ -62,7 +64,7 @@ def resolve_base_ref(explicit_base: str | None, target: str) -> str | None:
     return None
 
 
-def parse_name_status(raw: str) -> list[dict]:
+def parse_name_status(raw: str) -> List[dict]:
     files = []
     for line in raw.splitlines():
         if not line.strip():
@@ -88,7 +90,7 @@ def parse_name_status(raw: str) -> list[dict]:
     return files
 
 
-def parse_numstat(raw: str) -> dict[str, dict]:
+def parse_numstat(raw: str) -> Dict[str, dict]:
     stats = {}
     for line in raw.splitlines():
         parts = line.split("\t")
