@@ -286,7 +286,7 @@ sonar_job:
     - scp -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${BUILD_SCRIPT_PATH} ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/build.sh
     - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "chmod +x ${RESOLVED_WORK_DIR}/build.sh"
     - TARGET_LIST="${SONAR_TARGETS:-$SONAR_VERSION}"
-    - step_log "SONAR 2/2 — Serveur(s) ciblé(s) : ${TARGET_LIST}"
+    - step_log "SONAR 2/2 — Serveur(s) ciblé(s) = ${TARGET_LIST}"
     - |
       IFS=','
       for raw_target in ${TARGET_LIST}; do
