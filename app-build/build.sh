@@ -312,9 +312,14 @@ case "$ACTION" in
     projectKey="$(resolve_sonar_project_key)"
 
     JACOCO_REPORT="$(find "$PROJET_GIT_PATH" -path "*/target/site/jacoco/jacoco.xml" | tr '\n' ',' | sed 's/,$//')"
-    FULL_DATE="$(git -C "$PROJET_GIT_PATH" log -1 --format=%ai "$(git -C "$PROJET_GIT_PATH" describe --tags --abbrev=0 2>/dev/null || echo HEAD)")"
-    TAG_DATE="$(echo "$FULL_DATE" | cut -c1-10)"
-    echo "Cle SonarQube : $projectKey | POM dir : $PROJET_MVN_DIR | Date tag/commit ($TAG_VERSION) : $TAG_DATE"
+    if [ -n "${SONAR_PROJECT_DATE:-}" ]; then
+        TAG_DATE="${SONAR_PROJECT_DATE}"
+        echo "Cle SonarQube : $projectKey | POM dir : $PROJET_MVN_DIR | Date Sonar forcee ($TAG_VERSION) : $TAG_DATE"
+    else
+        FULL_DATE="$(git -C "$PROJET_GIT_PATH" log -1 --format=%ai "$(git -C "$PROJET_GIT_PATH" describe --tags --abbrev=0 2>/dev/null || echo HEAD)")"
+        TAG_DATE="$(echo "$FULL_DATE" | cut -c1-10)"
+        echo "Cle SonarQube : $projectKey | POM dir : $PROJET_MVN_DIR | Date tag/commit ($TAG_VERSION) : $TAG_DATE"
+    fi
 
     if [ -z "$JACOCO_REPORT" ]; then
         echo "Warning : Aucun rapport jacoco.xml trouve dans target/site/jacoco/"

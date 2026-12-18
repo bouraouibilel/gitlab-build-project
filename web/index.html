@@ -728,9 +728,16 @@
         </div>
       </div>
 
-      <div style="margin-bottom:12px;">
-        <label for="mGitRef">Branche ou Tag Git déclenché (ref)</label>
-        <input type="text" id="mGitRef" placeholder="laisser vide = même valeur que la version">
+      <div class="grid-2" style="margin-bottom:12px;">
+        <div>
+          <label for="mGitRef">Branche ou Tag Git déclenché (ref)</label>
+          <input type="text" id="mGitRef" placeholder="laisser vide = même valeur que la version">
+        </div>
+        <div>
+          <label for="mSonarDate">Date d'analyse Sonar forcée (optionnel)</label>
+          <input type="date" id="mSonarDate">
+          <div class="help">Laisser vide = date du tag/commit Git (force <code>SONAR_PROJECT_DATE</code>).</div>
+        </div>
       </div>
 
       <div style="margin-bottom:16px;">
@@ -1745,6 +1752,8 @@ function openBuildModal(id) {
   document.getElementById("modalSubtitle").textContent = `${sonarLast} — Sélectionnez le mode, les serveurs Sonar et la version.`;
   document.getElementById("mCustomVersion").value = "";
   document.getElementById("mGitRef").value = "";
+  const mSonarDateEl = document.getElementById("mSonarDate");
+  if (mSonarDateEl) mSonarDateEl.value = "";
   document.getElementById("mPipelineMode").value = "full";
   populateSonarServerSelect("mSonarServers", p.sonar_server_ids?.length ? p.sonar_server_ids : [p.sonar_version || (currentConfig.global?.sonar_servers?.[0]?.id || "sonar-1")]);
   document.getElementById("mSonarKeyOverride").value = p.sonar_project_key || "";
@@ -1851,6 +1860,7 @@ async function submitBuildModal(e) {
   const gitRef = document.getElementById("mGitRef").value.trim() || customVer;
   const serverIds = getSelectedValues("mSonarServers");
   const sonarKeyOverride = document.getElementById("mSonarKeyOverride").value.trim();
+  const sonarProjectDate = (document.getElementById("mSonarDate")?.value || "").trim();
   const batch = collectModalMatrixBatch();
 
   try {
@@ -1860,6 +1870,7 @@ async function submitBuildModal(e) {
           pipeline_mode: pipelineMode,
           push_ze: pushZe,
           sonar_project_key: sonarKeyOverride,
+          sonar_project_date: sonarProjectDate,
           batch
         }
       : {
@@ -1870,7 +1881,8 @@ async function submitBuildModal(e) {
           build_version: customVer,
           ref: gitRef,
           sonar_server_ids: serverIds,
-          sonar_project_key: sonarKeyOverride
+          sonar_project_key: sonarKeyOverride,
+          sonar_project_date: sonarProjectDate
         };
     const data = await api(`/api/projects/${encodeURIComponent(id)}/trigger-ci`, {
       method: "POST",

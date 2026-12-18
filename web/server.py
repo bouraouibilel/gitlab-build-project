@@ -282,6 +282,7 @@ def run_single_sync_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
                 trigger_ci_override=body.get("trigger_ci"),
                 ze_env_path=ZE_ENV_PATH,
                 progress_cb=lambda step, pct, detail: set_project_progress(proj_id, "sync", step, pct, detail, pct < 100),
+                sonar_project_date=(body.get("sonar_project_date") or "").strip() or None,
             )
             sp.save_state(state, STATE_PATH)
         set_project_progress(proj_id, "sync", "Terminé", 100, f"Statut : {res.get('status')}", False)
@@ -307,6 +308,7 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
     version_override = (body.get("build_version") or "").strip() or None
     sonar_version_override = (body.get("sonar_version") or "").strip() or None
     sonar_key_override = (body.get("sonar_project_key") or "").strip() or None
+    sonar_project_date = (body.get("sonar_project_date") or "").strip() or None
     sonar_server_ids_override = body.get("sonar_server_ids")
     pipeline_mode = (body.get("pipeline_mode") or "full").strip()
     if pipeline_mode not in ("full", "sonar_only"):
@@ -358,6 +360,7 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
                     trigger_ci_override=True,
                     ze_env_path=ZE_ENV_PATH,
                     progress_cb=lambda step, pct, detail: set_project_progress(proj_id, "build", step, pct, detail, pct < 100),
+                    sonar_project_date=sonar_project_date,
                 )
                 sp.save_state(state, STATE_PATH)
             set_project_progress(proj_id, "build", "Terminé", 100, f"Statut : {res.get('status')}", False)
@@ -397,6 +400,7 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
                 sonar_server_ids_override=sonar_server_ids_override,
                 pipeline_mode=pipeline_mode,
                 ze_dump_path=ze_dump if (push_ze and pipeline_mode != "sonar_only") else None,
+                sonar_project_date=sonar_project_date,
             )
             resolved_servers = sp.resolve_project_sonar_servers(
                 cfg["global"],

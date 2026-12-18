@@ -1503,6 +1503,7 @@ def trigger_gitlab_pipeline(
     sonar_server_ids_override: list[str] | str | None = None,
     pipeline_mode: str = "full",
     ze_dump_path: str | None = None,
+    sonar_project_date: str | None = None,
 ) -> dict[str, Any]:
     gitlab_url = (global_cfg.get("gitlab_url") or "").rstrip("/")
     ci_project_path, is_central, central_ref = resolve_ci_project_target(global_cfg, project)
@@ -1544,6 +1545,8 @@ def trigger_gitlab_pipeline(
         ci_vars["POM_SUBDIR"] = pom_subdir
     if effective_sonar_key:
         ci_vars["SONAR_PROJECT_KEY"] = effective_sonar_key
+    if sonar_project_date and sonar_project_date.strip():
+        ci_vars["SONAR_PROJECT_DATE"] = sonar_project_date.strip()
     if ze_dump_path and pipeline_mode != "sonar_only":
         ci_vars["ZE_DUMP_PATH"] = ze_dump_path.strip()
 
@@ -1923,6 +1926,7 @@ def sync_single_project(
     ze_env_path: Path = DEFAULT_ZE_ENV_PATH,
     all_dumps_cache: list[str] | None = None,
     progress_cb: ProgressCallback | None = None,
+    sonar_project_date: str | None = None,
 ) -> dict[str, Any]:
     proj_id = project["id"]
     proj_name = project.get("name", proj_id)
@@ -2144,6 +2148,7 @@ def sync_single_project(
                 sonar_server_ids_override=sonar_server_ids_override,
                 pipeline_mode=pipeline_mode,
                 ze_dump_path=latest_dump if push_mode == "gitlab_ci" else None,
+                sonar_project_date=sonar_project_date,
             )
             resolved_servers = resolve_project_sonar_servers(
                 global_cfg,

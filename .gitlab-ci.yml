@@ -50,6 +50,9 @@ variables:
   SONAR_PROJECT_KEY:
     value: ""
     description: "Clé SonarQube (laisser vide pour auto-détection groupId:artifactId depuis pom.xml)"
+  SONAR_PROJECT_DATE:
+    value: ""
+    description: "Date d'analyse Sonar forcée (YYYY-MM-DD, laisser vide pour utiliser la date du tag/commit Git)"
   MAVEN_PROFILES:
     value: ""
     description: "Profils Maven optionnels séparés par des virgules (ex: profil1,profil2)"
@@ -304,6 +307,7 @@ sonar_job:
           emit_env MAVEN_PROFILES "${MAVEN_PROFILES}"
           emit_env POM_SUBDIR "${POM_SUBDIR}"
           emit_env SONAR_PROJECT_KEY "${SONAR_PROJECT_KEY}"
+          emit_env SONAR_PROJECT_DATE "${SONAR_PROJECT_DATE:-}"
           emit_env SONAR_HOST_URL "${RESOLVED_SONAR_URL}"
           emit_env SONAR_TOKEN "${RESOLVED_SONAR_TOKEN}"
           emit_env CI_PROJECT_PATH_SLUG "${CI_PROJECT_PATH_SLUG}"
