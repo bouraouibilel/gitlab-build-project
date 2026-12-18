@@ -6,138 +6,183 @@
 <title>TMA Sync — Sonar vs ZE &amp; Build GitLab</title>
 <style>
   :root {
-    --bg: #f4f6f9;
+    --bg: #f1f5f9;
     --card: #ffffff;
-    --border: #dfe3ea;
-    --text: #1b2430;
-    --muted: #5c677d;
+    --border: #e2e8f0;
+    --text: #0f172a;
+    --muted: #64748b;
     --primary: #2563eb;
     --primary-hover: #1d4ed8;
     --ok: #15803d;
     --ok-bg: #dcfce7;
+    --info: #0369a1;
+    --info-bg: #e0f2fe;
     --warn: #b45309;
     --warn-bg: #fef3c7;
     --err: #b91c1c;
     --err-bg: #fee2e2;
-    --code-bg: #0f172a;
+    --code-bg: #0b1120;
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     background: var(--bg);
     color: var(--text);
-    line-height: 1.45;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
   }
   header {
-    background: #0f172a;
+    background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
     color: #fff;
-    padding: 16px 24px;
+    padding: 18px 28px;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 14px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.14);
+  }
+  header h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -0.01em; display: flex; align-items: center; gap: 10px; }
+  .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: #38bdf8; box-shadow: 0 0 10px rgba(56, 189, 248, 0.7); display: inline-block; }
+  header p { margin: 3px 0 0; font-size: 12.5px; color: #94a3b8; }
+  header code { background: rgba(255, 255, 255, 0.1); padding: 1px 6px; border-radius: 4px; color: #e2e8f0; }
+  .header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  main { max-width: 1380px; margin: 22px auto; padding: 0 20px 48px; display: grid; gap: 18px; }
+  .kpi-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
     gap: 12px;
   }
-  header h1 { margin: 0; font-size: 18px; font-weight: 600; }
-  header p { margin: 2px 0 0; font-size: 13px; color: #94a3b8; }
-  .header-actions { display: flex; gap: 10px; flex-wrap: wrap; }
-  main { max-width: 1260px; margin: 22px auto; padding: 0 18px 40px; display: grid; gap: 18px; }
-  .card {
+  .kpi-card {
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 10px;
-    padding: 18px 20px;
+    padding: 14px 16px;
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .kpi-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .kpi-value { font-size: 24px; font-weight: 700; color: var(--text); line-height: 1.15; }
+  .kpi-sub { font-size: 11.5px; color: var(--muted); }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 20px 22px;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
   }
   .card-head {
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 12px;
-    margin-bottom: 14px;
+    margin-bottom: 16px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid #f1f5f9;
     flex-wrap: wrap;
   }
-  .card-head h2 { margin: 0; font-size: 16px; }
+  .card-head h2 { margin: 0; font-size: 15.5px; font-weight: 700; color: var(--text); letter-spacing: -0.01em; }
   .btn {
     border: 1px solid var(--border);
     background: #fff;
     color: var(--text);
     padding: 7px 13px;
-    border-radius: 7px;
-    font-size: 13px;
-    font-weight: 500;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    transition: all 0.15s ease;
   }
-  .btn:hover { background: #f8fafc; }
-  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .btn:hover { background: #f8fafc; border-color: #cbd5e1; }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
   .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
-  .btn-primary:hover { background: var(--primary-hover); }
+  .btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
   .btn-success { background: #16a34a; border-color: #16a34a; color: #fff; }
-  .btn-success:hover { background: #15803d; }
+  .btn-success:hover { background: #15803d; border-color: #15803d; }
   .btn-warn { background: #d97706; border-color: #d97706; color: #fff; }
-  .btn-warn:hover { background: #b45309; }
+  .btn-warn:hover { background: #b45309; border-color: #b45309; }
   .btn-danger { color: var(--err); border-color: #fecaca; }
   .btn-danger:hover { background: #fef2f2; }
-  .btn-sm { padding: 5px 10px; font-size: 12px; }
-  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
-  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
-  label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+  .btn-sm { padding: 5px 10px; font-size: 11.5px; border-radius: 6px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+  label { display: block; font-size: 12px; font-weight: 600; color: #334155; margin-bottom: 5px; }
   input[type="text"], input[type="password"], input[type="number"], select {
     width: 100%;
-    padding: 8px 10px;
-    border: 1px solid var(--border);
-    border-radius: 7px;
+    padding: 8px 11px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
     font-size: 13px;
     background: #fff;
+    color: var(--text);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
   }
-  input:focus, select:focus { outline: 2px solid rgba(37, 99, 235, 0.25); border-color: var(--primary); }
+  input:focus, select:focus { outline: none; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16); border-color: var(--primary); }
   .help { font-size: 11px; color: var(--muted); margin-top: 3px; }
   .check-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 13px; font-weight: 500; }
   .check-row input { width: auto; }
-  table { width: 100%; border-collapse: collapse; }
-  th, td { text-align: left; padding: 10px 10px; border-bottom: 1px solid var(--border); font-size: 13px; vertical-align: middle; }
-  th { font-size: 11px; text-transform: uppercase; color: var(--muted); background: #f8fafc; }
+  table { width: 100%; border-collapse: separate; border-spacing: 0; }
+  th, td { text-align: left; padding: 11px 12px; border-bottom: 1px solid var(--border); font-size: 12.5px; vertical-align: top; }
+  th { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); background: #f8fafc; border-top: 1px solid var(--border); }
+  tbody tr { transition: background 0.12s ease; }
+  tbody tr:hover { background: #f8fafc; }
   .badge {
     display: inline-block;
     padding: 2px 8px;
     border-radius: 999px;
     font-size: 11px;
     font-weight: 600;
+    line-height: 1.4;
   }
   .b-ok { background: var(--ok-bg); color: var(--ok); }
+  .b-info { background: var(--info-bg); color: var(--info); }
   .b-warn { background: var(--warn-bg); color: var(--warn); }
   .b-err { background: var(--err-bg); color: var(--err); }
   .b-neutral { background: #e2e8f0; color: #334155; }
-  .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
   .actions-cell { display: flex; gap: 6px; flex-wrap: wrap; }
   .toast {
     position: fixed;
-    right: 20px;
-    bottom: 20px;
+    right: 22px;
+    bottom: 22px;
     background: #0f172a;
     color: #fff;
-    padding: 10px 16px;
-    border-radius: 8px;
+    padding: 11px 16px;
+    border-radius: 10px;
     font-size: 13px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+    font-weight: 500;
+    box-shadow: 0 12px 30px rgba(15, 23, 42, 0.28);
     z-index: 1100;
     display: none;
+    max-width: 460px;
   }
   .logs {
     background: var(--code-bg);
-    color: #e2e8f0;
-    padding: 12px 14px;
-    border-radius: 8px;
-    font-family: ui-monospace, Consolas, monospace;
+    color: #cbd5e1;
+    padding: 14px 16px;
+    border-radius: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 12px;
-    max-height: 240px;
+    line-height: 1.55;
+    max-height: 320px;
     overflow-y: auto;
-    white-space: pre-wrap;
+    border: 1px solid #1e293b;
   }
+  .log-line { white-space: pre-wrap; word-break: break-word; padding: 1px 0; }
+  .log-err { color: #fca5a5; }
+  .log-warn { color: #fcd34d; }
+  .log-step { color: #38bdf8; font-weight: 600; }
+  .log-ok { color: #86efac; }
+  .log-ts { color: #64748b; }
+  .log-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .log-toolbar input { width: 220px; padding: 5px 9px; font-size: 12px; }
   details summary { cursor: pointer; font-weight: 600; font-size: 14px; }
   .ze-preview {
     margin-top: 8px;
@@ -259,17 +304,40 @@
 <body>
 <header>
   <div>
-    <h1>TMA Sync — Détection Sonar vs ZE &amp; Build GitLab</h1>
-    <p>Compare le dernier tag buildé dans SonarQube avec l'arborescence ZE (<code>dumpze.sh</code>), suit l'avancement en direct et permet l'override de clé Sonar</p>
+    <h1><span class="brand-dot"></span>TMA Sync — Pilotage ZE, SonarQube &amp; GitLab CI</h1>
+    <p>Détection par serveur SonarQube, filtrage des provisoires, ordre croissant et suivi d'avancement en direct</p>
   </div>
   <div class="header-actions">
-    <button class="btn btn-primary" id="btnCheckAll" onclick="checkAllVersions()">Vérifier versions (Sonar vs ZE)</button>
+    <button class="btn btn-primary" id="btnCheckAll" onclick="checkAllVersions()">Vérifier Sonar vs ZE</button>
     <button class="btn" onclick="testZeList()">Lister dumps ZE</button>
     <button class="btn btn-success" id="btnSyncAll" onclick="syncAll(false)">Synchroniser tout</button>
   </div>
 </header>
 
 <main>
+  <!-- TABLEAU DE BORD KPI -->
+  <section class="kpi-strip" id="kpiStrip">
+    <div class="kpi-card">
+      <div class="kpi-label">Projets configurés</div>
+      <div class="kpi-value" id="kpiTotal">0</div>
+      <div class="kpi-sub" id="kpiEnabled">0 actif(s) en auto</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Versions à builder</div>
+      <div class="kpi-value" id="kpiPending" style="color:var(--warn);">0</div>
+      <div class="kpi-sub">Projets avec livrables en attente</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">À jour SonarQube</div>
+      <div class="kpi-value" id="kpiUpToDate" style="color:var(--ok);">0</div>
+      <div class="kpi-sub">Synchronisés sur tous les serveurs</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Activité en cours</div>
+      <div class="kpi-value" id="kpiRunning" style="color:var(--primary);">0</div>
+      <div class="kpi-sub" id="kpiRunningSub">Aucune tâche active</div>
+    </div>
+  </section>
   <!-- BANDEAU AVANCEMENT GLOBAL -->
   <section class="card global-progress-card" id="globalProgressCard">
     <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
@@ -574,8 +642,16 @@
   <!-- JOURNAL -->
   <section class="card">
     <div class="card-head">
-      <h2>Journal de synchronisation</h2>
-      <button class="btn btn-sm" onclick="refreshLogs()">Rafraîchir</button>
+      <h2>Journal détaillé d'exécution</h2>
+      <div class="log-toolbar">
+        <input type="text" id="logFilter" placeholder="Filtrer les logs (projet, étape, erreur)..." oninput="renderLogLines()">
+        <select id="logLevelFilter" style="width:auto; padding:5px 9px; font-size:12px;" onchange="renderLogLines()">
+          <option value="all">Tous niveaux</option>
+          <option value="step">Étapes uniquement</option>
+          <option value="error">Erreurs / Alertes</option>
+        </select>
+        <button class="btn btn-sm" onclick="refreshLogs()">Rafraîchir</button>
+      </div>
     </div>
     <div class="logs" id="logsBox">Chargement des logs...</div>
   </section>
@@ -588,6 +664,18 @@
     <div class="modal-sub" id="modalSubtitle"></div>
     <form id="buildModalForm" onsubmit="submitBuildModal(event)">
       <input type="hidden" id="mProjId">
+
+      <div id="mServerMatrixGroup" style="display:none; margin-bottom:14px; padding:10px 12px; border:1px solid #e2e8f0; border-radius:8px; background:#f8fafc;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+          <strong style="font-size:12px;">Sélection par serveur SonarQube (ordre croissant : plus petite version d'abord)</strong>
+          <div style="display:flex; gap:6px;">
+            <button type="button" class="btn btn-sm" onclick="toggleAllMatrixChecks(true)">Tout cocher (à builder)</button>
+            <button type="button" class="btn btn-sm" onclick="toggleAllMatrixChecks(false)">Effacer</button>
+          </div>
+        </div>
+        <div id="mServerMatrix"></div>
+        <div class="help" id="mMatrixSummary" style="margin-top:6px;"></div>
+      </div>
 
       <div style="margin-bottom:12px;">
         <label class="check-row">
@@ -669,6 +757,68 @@ let userEditedPattern = false;
 let userEditedPath = false;
 let userEditedRepo = false;
 let currentModalVc = {};
+let lastLogLines = [];
+
+function renderLogLines(lines) {
+  if (Array.isArray(lines)) lastLogLines = lines;
+  const box = document.getElementById("logsBox");
+  const q = (document.getElementById("logFilter")?.value || "").trim().toLowerCase();
+  const lvl = document.getElementById("logLevelFilter")?.value || "all";
+  const filtered = lastLogLines.filter(line => {
+    const low = line.toLowerCase();
+    if (lvl === "step" && !low.includes("[step]") && !low.includes("[etape") && !low.includes("declenchement")) return false;
+    if (lvl === "error" && !low.includes("[error]") && !low.includes("[warn]") && !low.includes("echec")) return false;
+    if (q && !low.includes(q)) return false;
+    return true;
+  });
+  if (!filtered.length) {
+    box.innerHTML = `<div class="log-line log-ts">Aucune ligne de log correspondante.</div>`;
+    return;
+  }
+  box.innerHTML = filtered.map(line => {
+    let cls = "";
+    if (line.includes("[ERROR]") || /echec|erreur/i.test(line)) cls = "log-err";
+    else if (line.includes("[WARN]")) cls = "log-warn";
+    else if (line.includes("[STEP]") || /\[ETAPE/i.test(line)) cls = "log-step";
+    else if (/succes|termine|a jour|ok/i.test(line)) cls = "log-ok";
+    const m = line.match(/^(\[[^\]]+\])(.*)$/);
+    if (m) {
+      return `<div class="log-line ${cls}"><span class="log-ts">${escapeHtml(m[1])}</span>${escapeHtml(m[2])}</div>`;
+    }
+    return `<div class="log-line ${cls}">${escapeHtml(line)}</div>`;
+  }).join("");
+  box.scrollTop = box.scrollHeight;
+}
+
+function updateKpiCards() {
+  const projects = currentConfig.projects || [];
+  const enabledCount = projects.filter(p => p.enabled).length;
+  let pendingCount = 0;
+  let upToDateCount = 0;
+  let runningCount = 0;
+  for (const p of projects) {
+    const st = currentState[p.id] || {};
+    const vc = st.version_check;
+    if (vc && !vc.ze_error) {
+      if (vc.has_new_version) pendingCount++;
+      else if ((vc.ze_dumps || []).length) upToDateCount++;
+    }
+    const prog = currentProgress?.projects?.[p.id];
+    const pipeRunning = ["pending", "running"].includes(st.last_pipeline_status || "");
+    if ((prog && prog.running) || pipeRunning) runningCount++;
+  }
+  if (currentProgress?.active_task?.running) runningCount = Math.max(runningCount, 1);
+  const elTotal = document.getElementById("kpiTotal");
+  if (!elTotal) return;
+  elTotal.textContent = String(projects.length);
+  document.getElementById("kpiEnabled").textContent = `${enabledCount} actif(s) en auto`;
+  document.getElementById("kpiPending").textContent = String(pendingCount);
+  document.getElementById("kpiUpToDate").textContent = String(upToDateCount);
+  document.getElementById("kpiRunning").textContent = String(runningCount);
+  document.getElementById("kpiRunningSub").textContent = runningCount
+    ? (currentProgress?.active_task?.step || "Synchronisation / Pipeline CI actif")
+    : "Aucune tâche active";
+}
 
 function showToast(msg, isErr = false) {
   const el = document.getElementById("toast");
@@ -930,14 +1080,29 @@ function renderZeProposalCell(p, vc) {
   }).join("");
   const moreTxt = dumps.length > 5 ? `<div class="help">+${dumps.length - 5} autre(s) version(s) ZE</div>` : "";
 
+  const matrix = vc.sonar_matrix || [];
+  let matrixHtml = "";
+  if (matrix.length) {
+    matrixHtml = matrix.map(srv => {
+      const sName = escapeHtml(srv.server_name || srv.server_id || "Sonar");
+      const doneTags = (srv.analyzed || []).slice(-3).map(x => `<span class="badge b-ok" style="font-size:10px; padding:1px 5px;" title="Déjà analysée sur ${sName}">✓ ${escapeHtml(x.version || x.path.split("/").pop())}</span>`).join(" ");
+      const todoTags = (srv.pending || []).slice(0, 3).map(x => `<span class="badge b-warn" style="font-size:10px; padding:1px 5px;" title="À builder sur ${sName}">● ${escapeHtml(x.version || x.path.split("/").pop())}</span>`).join(" ");
+      const moreTodo = (srv.pending || []).length > 3 ? ` <span class="help" style="display:inline;">+${srv.pending.length - 3}</span>` : "";
+      const emptyTxt = (!doneTags && !todoTags) ? `<span class="help" style="display:inline;">Aucune version éligible</span>` : "";
+      return `<div style="margin-top:4px; font-size:11px;"><strong>${sName}</strong> : ${doneTags} ${todoTags}${moreTodo}${emptyTxt}</div>`;
+    }).join("");
+  }
+
   if (vc.has_new_version && vc.suggested_dump) {
     const verLabel = vc.suggested_version || vc.suggested_dump.split("/").pop();
+    const targetSrvs = (vc.suggested_server_ids || []).join(", ");
+    const srvHint = targetSrvs ? ` → ${targetSrvs}` : "";
     return `
-      <div><span class="badge b-warn">Nouvelle version : ${escapeHtml(verLabel)}</span></div>
-      ${listHtml}${moreTxt}
+      <div><span class="badge b-warn">Prochaine (plus petite) : ${escapeHtml(verLabel)}</span></div>
+      ${matrixHtml || (listHtml + moreTxt)}
       <div style="margin-top:6px;">
         <button class="btn btn-sm btn-warn" onclick="buildSuggested('${escapeHtml(p.id)}')">
-          Synchroniser &amp; Builder ${escapeHtml(verLabel)}
+          Synchroniser &amp; Builder ${escapeHtml(verLabel)}${escapeHtml(srvHint)}
         </button>
       </div>
     `;
@@ -945,12 +1110,13 @@ function renderZeProposalCell(p, vc) {
 
   return `
     <div><span class="badge b-ok">✓ À jour avec Sonar</span></div>
-    ${listHtml}${moreTxt}
+    ${matrixHtml || (listHtml + moreTxt)}
   `;
 }
 
 function renderProjects() {
   renderGlobalProgress();
+  updateKpiCards();
   const tbody = document.getElementById("projectsBody");
   const projects = currentConfig.projects || [];
   if (!projects.length) {
@@ -1030,9 +1196,7 @@ function ensurePolling() {
       currentProgress = data.progress || currentProgress;
       currentState = data.state || currentState;
       renderProjects();
-      const box = document.getElementById("logsBox");
-      box.textContent = (data.lines || []).join("\n") || "Aucun log pour l'instant.";
-      box.scrollTop = box.scrollHeight;
+      renderLogLines(data.lines || []);
       if (Date.now() - lastProcPollAt >= 3000) {
         lastProcPollAt = Date.now();
         refreshProcesses();
@@ -1310,6 +1474,10 @@ async function buildSuggested(id) {
   const vc = st.version_check || {};
   const p = (currentConfig.projects || []).find(x => x.id === id);
   if (!p || !vc.suggested_dump) return;
+  const defaultServers = p.sonar_server_ids?.length
+    ? p.sonar_server_ids
+    : [p.sonar_version || (currentConfig.global?.sonar_servers?.[0]?.id || "sonar-1")];
+  const targetServerIds = vc.suggested_server_ids?.length ? vc.suggested_server_ids : defaultServers;
   try {
     const data = await api(`/api/projects/${encodeURIComponent(id)}/trigger-ci`, {
       method: "POST",
@@ -1319,7 +1487,7 @@ async function buildSuggested(id) {
         ze_dump: vc.suggested_dump,
         build_version: vc.suggested_version || "",
         ref: vc.suggested_version || "",
-        sonar_server_ids: p.sonar_server_ids?.length ? p.sonar_server_ids : [p.sonar_version || (currentConfig.global?.sonar_servers?.[0]?.id || "sonar-1")],
+        sonar_server_ids: targetServerIds,
         sonar_project_key: p.sonar_project_key || "",
         pipeline_mode: "full"
       })
@@ -1327,23 +1495,41 @@ async function buildSuggested(id) {
     currentProgress = data.progress || currentProgress;
     renderProjects();
     ensurePolling();
-    showToast(`Synchro + Build lancés (${vc.suggested_version || "nouveau dump"}).`);
+    showToast(`Synchro + Build lancés (${vc.suggested_version || "nouveau dump"} → ${targetServerIds.join(", ")}).`);
   } catch (err) {
     showToast(err.message, true);
   }
 }
 
 function normalizeVerTag(v) {
-  let s = (v || "").trim();
+  let s = (v || "").trim().replace(/[-_]?snapshot$/i, "");
   if (/^v\d/i.test(s)) s = s.slice(1);
   return s.toLowerCase();
 }
 
+function compareVersionNums(v1, v2) {
+  const k1 = (v1 || "").match(/\d+/g)?.map(Number) || [];
+  const k2 = (v2 || "").match(/\d+/g)?.map(Number) || [];
+  if (!k1.length || !k2.length) return null;
+  const len = Math.max(k1.length, k2.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (k1[i] || 0) - (k2[i] || 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
 function isVersionInServerList(ver, dumpPath, serverVersions) {
-  const normList = (serverVersions || []).map(normalizeVerTag).filter(Boolean);
+  const rawList = (serverVersions || []).map(x => (x || "").trim()).filter(Boolean);
+  const normList = rawList.map(normalizeVerTag).filter(Boolean);
   if (!normList.length) return false;
   const nv = normalizeVerTag(ver);
   if (nv && normList.includes(nv)) return true;
+  if (ver) {
+    for (const sv of rawList) {
+      if (compareVersionNums(ver, sv) === 0) return true;
+    }
+  }
   if (dumpPath) {
     const np = dumpPath.replace(/\\/g, "/").toLowerCase();
     for (const sv of normList) {
@@ -1394,8 +1580,96 @@ function updateModalAlreadyScannedState() {
   }
 }
 
+function renderModalServerMatrix(vc) {
+  const groupEl = document.getElementById("mServerMatrixGroup");
+  const boxEl = document.getElementById("mServerMatrix");
+  const matrix = vc?.sonar_matrix || [];
+  if (!matrix.length) {
+    groupEl.style.display = "none";
+    boxEl.innerHTML = "";
+    return;
+  }
+  groupEl.style.display = "block";
+  boxEl.innerHTML = matrix.map(srv => {
+    const sid = srv.server_id || "";
+    const sName = srv.server_name || sid || "Sonar";
+    const doneHtml = (srv.analyzed || []).length
+      ? srv.analyzed.map(x => `<span class="badge b-ok" style="font-size:10px; padding:2px 6px;" title="Déjà analysée sur ${escapeHtml(sName)}">✓ ${escapeHtml(x.version || x.path.split("/").pop())}</span>`).join(" ")
+      : `<span class="help" style="display:inline;">Aucune</span>`;
+    const todoHtml = (srv.pending || []).length
+      ? srv.pending.map(x => {
+          const v = x.version || x.path.split("/").pop();
+          return `<label style="display:inline-flex; align-items:center; gap:4px; margin:2px 6px 2px 0; padding:2px 7px; border-radius:6px; border:1px solid #f59e0b; background:#fffbeb; font-size:11px; cursor:pointer;" title="${escapeHtml(x.path)}">
+            <input type="checkbox" class="m-matrix-cb" data-server="${escapeHtml(sid)}" data-version="${escapeHtml(v)}" data-path="${escapeHtml(x.path)}" onchange="updateModalMatrixSummary()">
+            <span>${escapeHtml(v)}</span>
+          </label>`;
+        }).join("")
+      : `<span class="help" style="display:inline;">Aucune version à builder</span>`;
+    return `
+      <div style="padding:7px 9px; margin-bottom:6px; background:#fff; border:1px solid #e2e8f0; border-radius:6px;">
+        <div style="font-weight:600; font-size:12px; margin-bottom:4px;">${escapeHtml(sName)} <span class="help" style="display:inline; font-weight:400;">(${escapeHtml(srv.project_key || "clé auto")})</span></div>
+        <div style="font-size:11px; margin-bottom:4px;"><span style="color:#15803d; font-weight:600;">Déjà buildées :</span> ${doneHtml}</div>
+        <div style="font-size:11px;"><span style="color:#b45309; font-weight:600;">À builder (plus petite &rarr; plus grande) :</span><div style="margin-top:3px;">${todoHtml}</div></div>
+      </div>
+    `;
+  }).join("");
+  updateModalMatrixSummary();
+}
+
+function toggleAllMatrixChecks(checked) {
+  document.querySelectorAll("#mServerMatrix .m-matrix-cb").forEach(cb => { cb.checked = checked; });
+  updateModalMatrixSummary();
+}
+
+function collectModalMatrixBatch() {
+  const byVer = new Map();
+  document.querySelectorAll("#mServerMatrix .m-matrix-cb:checked").forEach(cb => {
+    const ver = cb.getAttribute("data-version") || "";
+    const path = cb.getAttribute("data-path") || "";
+    const srv = cb.getAttribute("data-server") || "";
+    const key = `${ver}||${path}`;
+    if (!byVer.has(key)) {
+      byVer.set(key, { build_version: ver, ref: ver, ze_dump: path, sonar_server_ids: [] });
+    }
+    if (srv && !byVer.get(key).sonar_server_ids.includes(srv)) {
+      byVer.get(key).sonar_server_ids.push(srv);
+    }
+  });
+  const parseNums = s => (s.match(/\d+/g) || []).map(Number);
+  return Array.from(byVer.values()).sort((a, b) => {
+    const ka = parseNums(a.build_version);
+    const kb = parseNums(b.build_version);
+    const len = Math.max(ka.length, kb.length);
+    for (let i = 0; i < len; i++) {
+      const diff = (ka[i] || 0) - (kb[i] || 0);
+      if (diff !== 0) return diff;
+    }
+    return a.build_version.localeCompare(b.build_version);
+  });
+}
+
+function updateModalMatrixSummary() {
+  const summaryEl = document.getElementById("mMatrixSummary");
+  const submitBtn = document.getElementById("mSubmitBtn");
+  const warnEl = document.getElementById("mAlreadyScannedWarn");
+  const batch = collectModalMatrixBatch();
+  if (batch.length) {
+    const planTxt = batch.map(b => `${b.build_version} → [${b.sonar_server_ids.join(", ")}]`).join(" puis ");
+    summaryEl.textContent = `Plan d'exécution (${batch.length} version(s), plus petite d'abord) : ${planTxt}`;
+    warnEl.style.display = "none";
+    submitBtn.disabled = false;
+    submitBtn.textContent = `Lancer la sélection (${batch.length} version${batch.length > 1 ? "s" : ""})`;
+  } else {
+    summaryEl.textContent = "Cochez les versions à builder par serveur ci-dessus (ou utilisez la sélection manuelle ci-dessous).";
+    const mode = document.getElementById("mPipelineMode").value;
+    submitBtn.textContent = mode === "sonar_only" ? "Déployer Sonar uniquement" : "Lancer Build + Sonar";
+    updateModalAlreadyScannedState();
+  }
+}
+
 function populateModalSelects(p, st, vc) {
   currentModalVc = vc || {};
+  renderModalServerMatrix(vc);
   const dumpSel = document.getElementById("mZeDump");
   const dumps = vc.ze_dumps || [];
   dumpSel.innerHTML = dumps.length
@@ -1434,6 +1708,9 @@ function populateModalSelects(p, st, vc) {
   if (!document.getElementById("mCustomVersion").value) {
     document.getElementById("mCustomVersion").value = defaultVer;
     document.getElementById("mGitRef").value = p.default_ref || defaultVer;
+  }
+  if (vc.suggested_server_ids?.length) {
+    populateSonarServerSelect("mSonarServers", vc.suggested_server_ids);
   }
   updateModalAlreadyScannedState();
 }
@@ -1556,26 +1833,40 @@ async function submitBuildModal(e) {
   const gitRef = document.getElementById("mGitRef").value.trim() || customVer;
   const serverIds = getSelectedValues("mSonarServers");
   const sonarKeyOverride = document.getElementById("mSonarKeyOverride").value.trim();
+  const batch = collectModalMatrixBatch();
 
   try {
+    const payload = batch.length
+      ? {
+          async: true,
+          pipeline_mode: pipelineMode,
+          push_ze: pushZe,
+          sonar_project_key: sonarKeyOverride,
+          batch
+        }
+      : {
+          async: true,
+          pipeline_mode: pipelineMode,
+          push_ze: pushZe && Boolean(zeDump),
+          ze_dump: zeDump,
+          build_version: customVer,
+          ref: gitRef,
+          sonar_server_ids: serverIds,
+          sonar_project_key: sonarKeyOverride
+        };
     const data = await api(`/api/projects/${encodeURIComponent(id)}/trigger-ci`, {
       method: "POST",
-      body: JSON.stringify({
-        async: true,
-        pipeline_mode: pipelineMode,
-        push_ze: pushZe && Boolean(zeDump),
-        ze_dump: zeDump,
-        build_version: customVer,
-        ref: gitRef,
-        sonar_server_ids: serverIds,
-        sonar_project_key: sonarKeyOverride
-      })
+      body: JSON.stringify(payload)
     });
     currentProgress = data.progress || currentProgress;
     renderProjects();
     ensurePolling();
     closeBuildModal();
-    showToast(`${pipelineMode === "sonar_only" ? "Sonar uniquement" : "Build + Sonar"} lancé pour ${customVer} (${serverIds.join(", ")}).`);
+    if (batch.length) {
+      showToast(`File lancée (${batch.length} version(s), plus petite d'abord : ${batch.map(b => b.build_version).join(" → ")}).`);
+    } else {
+      showToast(`${pipelineMode === "sonar_only" ? "Sonar uniquement" : "Build + Sonar"} lancé pour ${customVer} (${serverIds.join(", ")}).`);
+    }
   } catch (err) {
     showToast(err.message, true);
   }
@@ -1749,9 +2040,7 @@ async function refreshProcesses() {
 async function refreshLogs() {
   try {
     const data = await api("/api/logs");
-    const box = document.getElementById("logsBox");
-    box.textContent = (data.lines || []).join("\n") || "Aucun log pour l'instant.";
-    box.scrollTop = box.scrollHeight;
+    renderLogLines(data.lines || []);
   } catch (err) {
     document.getElementById("logsBox").textContent = err.message;
   }

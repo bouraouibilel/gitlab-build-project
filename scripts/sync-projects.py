@@ -254,6 +254,7 @@ def is_excluded_ze_path(
 
 def normalize_version_tag(version_str: str) -> str:
     v = (version_str or "").strip()
+    v = re.sub(r"[-_]?snapshot$", "", v, flags=re.IGNORECASE)
     if v.lower().startswith("v") and len(v) > 1 and v[1].isdigit():
         v = v[1:]
     return v.lower()
@@ -266,12 +267,14 @@ def version_in_sonar_set(
 ) -> bool:
     """
     Verifie si une version ZE (ou un segment de son chemin) correspond a un tag/version deja scanne dans SonarQube.
-    Evite les faux positifs de sous-chaine (ex: '2027.1' ne matche pas '2027.1.2').
+    Gere les equivalences courantes (ex: '2027.1' == '2027.1.0', '20272.0.0' == '20272.0.0-SNAPSHOT', 'v2027.1' == '2027.1')
+    sans faux positifs (ex: '2027.1' ne matche pas '2027.1.2' ni '2027.10').
     """
     if not sonar_versions:
         return False
 
-    norm_sonar = {normalize_version_tag(sv) for sv in sonar_versions if (sv or "").strip()}
+    raw_sonar = [(sv or "").strip() for sv in sonar_versions if (sv or "").strip()]
+    norm_sonar = {normalize_version_tag(sv) for sv in raw_sonar}
     norm_sonar.discard("")
     if not norm_sonar:
         return False
@@ -279,6 +282,13 @@ def version_in_sonar_set(
     norm_ver = normalize_version_tag(version)
     if norm_ver and norm_ver in norm_sonar:
         return True
+
+    ver_key = parse_version_key(version)
+    if ver_key:
+        for sv in raw_sonar:
+            sv_key = parse_version_key(sv)
+            if sv_key and compare_versions(version, sv) == 0:
+                return True
 
     if dump_path:
         norm_path = dump_path.replace("\\", "/").lower()
@@ -919,9 +929,12 @@ def check_project_versions(
     sonar_version_override: str | None = None,
     sonar_server_ids_override: list[str] | str | None = None,
     progress_cb: ProgressCallback | None = None,
+    log_path: Path = DEFAULT_LOG_PATH,
 ) -> dict[str, Any]:
     proj_id = project["id"]
-    _emit(progress_cb, "Interrogation SonarQube", 20, "Lecture du dernier build sur les serveurs SonarQube...")
+    proj_name = project.get("name", proj_id)
+    append_log(log_path, "STEP", f"[{proj_name}] [ETAPE 1/3] Interrogation des serveurs SonarQube...")
+    _emit(progress_cb, "Étape 1/3 · SonarQube", 20, "Interrogation des serveurs SonarQube...")
     sonar_info = fetch_sonar_latest_analysis(
         global_cfg,
         project,
@@ -929,12 +942,26 @@ def check_project_versions(
         sonar_version_override=sonar_version_override,
         sonar_server_ids_override=sonar_server_ids_override,
     )
+    for srv in sonar_info.get("servers") or [sonar_info]:
+        s_lbl = srv.get("server_name") or srv.get("server_id") or "Sonar"
+        if srv.get("error"):
+            append_log(log_path, "WARN", f"[{proj_name}] Sonar [{s_lbl}] erreur : {srv['error']}")
+        elif not srv.get("configured"):
+            append_log(log_path, "INFO", f"[{proj_name}] Sonar [{s_lbl}] non configure (cle ou URL manquante).")
+        else:
+            append_log(
+                log_path,
+                "INFO",
+                f"[{proj_name}] Sonar [{s_lbl}] (cle={srv.get('project_key')}) : "
+                f"{len(srv.get('versions') or [])} version(s) scannee(s), dernier={srv.get('last_version') or 'aucun'}.",
+            )
 
     ze_pattern = (project.get("ze_pattern") or "").strip()
     ze_items: list[dict[str, Any]] = []
     ze_error = None
     if ze_pattern:
-        _emit(progress_cb, "Listage ZE", 55, f"Analyse de l'arborescence ZE ({ze_pattern})...")
+        append_log(log_path, "STEP", f"[{proj_name}] [ETAPE 2/3] Listage des livrables ZE ({ze_pattern})...")
+        _emit(progress_cb, "Étape 2/3 · Listage ZE", 55, f"Analyse de l'arborescence ZE ({ze_pattern})...")
         try:
             dumps = list_ze_dumps(
                 global_cfg,
@@ -949,30 +976,41 @@ def check_project_versions(
                 key=lambda item: (parse_version_key(item["version"]), item["path"]),
                 reverse=True,
             )
+            append_log(log_path, "INFO", f"[{proj_name}] {len(ze_items)} livrable(s) ZE retenu(s) apres filtrage des provisoires.")
         except Exception as exc:
             ze_error = str(exc)
+            append_log(log_path, "ERROR", f"[{proj_name}] Echec listage ZE : {ze_error}")
 
-    _emit(progress_cb, "Comparaison versions", 85, "Comparaison des versions SonarQube et ZE...")
+    append_log(log_path, "STEP", f"[{proj_name}] [ETAPE 3/3] Comparaison par serveur Sonar vs ZE (ordre croissant)...")
+    _emit(progress_cb, "Étape 3/3 · Comparaison", 85, "Comparaison des versions par serveur SonarQube...")
     srv_list = sonar_info.get("servers") or [sonar_info]
     reachable_servers = [s for s in srv_list if s.get("configured") and not s.get("error")]
     eff_min_version = (project.get("min_version") or global_cfg.get("min_version") or "").strip()
 
-    # Pour chaque dump ZE, determine s'il est deja analyse dans SonarQube,
-    # s'il respecte la version minimale (min_version) et s'il est strictement superieur a Sonar
+    # Pour chaque dump ZE, determine par serveur Sonar s'il est deja analyse,
+    # s'il respecte min_version et s'il est strictement superieur a la derniere version de ce serveur
     newer_items: list[dict[str, Any]] = []
     for item in ze_items:
         ver = item["version"]
         below_min = bool(eff_min_version and ver and compare_versions(ver, eff_min_version) < 0)
         analyzed_servers: list[str] = []
+        analyzed_server_ids: list[str] = []
         missing_servers: list[str] = []
+        missing_server_ids: list[str] = []
         newer_for_servers: list[str] = []
+        newer_server_ids: list[str] = []
         older_servers: list[str] = []
+        servers_status: dict[str, str] = {}
 
-        for srv in reachable_servers:
-            s_label = srv.get("server_name") or srv.get("server_id") or "Sonar"
+        for srv in srv_list:
+            sid = str(srv.get("server_id") or "")
+            s_label = srv.get("server_name") or sid or "Sonar"
+            if not srv.get("configured") or srv.get("error"):
+                servers_status[sid] = "below_min" if below_min else "unknown"
+                continue
+
             s_vers = srv.get("versions") or []
             s_last = srv.get("last_version")
-            # Reference la plus elevee connue sur ce serveur Sonar
             s_ref = s_last
             if s_vers:
                 try:
@@ -984,12 +1022,23 @@ def check_project_versions(
 
             if version_in_sonar_set(ver, s_vers, item["path"]):
                 analyzed_servers.append(s_label)
+                if sid:
+                    analyzed_server_ids.append(sid)
+                servers_status[sid] = "analyzed"
             else:
                 missing_servers.append(s_label)
-                if not below_min and (not s_ref or (ver and compare_versions(ver, s_ref) > 0)):
+                if sid:
+                    missing_server_ids.append(sid)
+                if below_min:
+                    servers_status[sid] = "below_min"
+                elif not s_ref or (ver and compare_versions(ver, s_ref) > 0):
                     newer_for_servers.append(s_label)
+                    if sid:
+                        newer_server_ids.append(sid)
+                    servers_status[sid] = "pending"
                 else:
                     older_servers.append(s_label)
+                    servers_status[sid] = "older"
 
         if not reachable_servers:
             if below_min:
@@ -1013,7 +1062,6 @@ def check_project_versions(
             analyzed_all = False
             is_newer = True
         else:
-            # Non trouvee dans Sonar mais inferieure ou egale a la derniere version Sonar
             sonar_status = "older"
             analyzed_all = False
             is_newer = False
@@ -1023,10 +1071,47 @@ def check_project_versions(
         item["is_newer_than_sonar"] = is_newer
         item["sonar_status"] = sonar_status
         item["analyzed_servers"] = analyzed_servers
+        item["analyzed_server_ids"] = analyzed_server_ids
         item["missing_servers"] = missing_servers
+        item["missing_server_ids"] = missing_server_ids
+        item["newer_server_ids"] = newer_server_ids
+        item["servers_status"] = servers_status
 
         if is_newer:
             newer_items.append(item)
+
+    # Commencer par la version la plus petite (ordre croissant)
+    newer_items.sort(key=lambda item: (parse_version_key(item["version"]), item["path"]))
+
+    # Matrice par serveur Sonar (versions deja buildees vs a builder, triees de la plus petite a la plus grande)
+    ze_asc = sorted(ze_items, key=lambda item: (parse_version_key(item["version"]), item["path"]))
+    sonar_matrix: list[dict[str, Any]] = []
+    for srv in srv_list:
+        sid = str(srv.get("server_id") or "")
+        s_label = srv.get("server_name") or sid or "Sonar"
+        s_analyzed: list[dict[str, Any]] = []
+        s_pending: list[dict[str, Any]] = []
+        s_other: list[dict[str, Any]] = []
+        for item in ze_asc:
+            st_code = item.get("servers_status", {}).get(sid, "unknown")
+            entry = {"version": item["version"], "path": item["path"], "status": st_code}
+            if st_code == "analyzed":
+                s_analyzed.append(entry)
+            elif st_code == "pending" or (st_code == "unknown" and not srv.get("error")):
+                s_pending.append(entry)
+            else:
+                s_other.append(entry)
+        sonar_matrix.append({
+            "server_id": sid,
+            "server_name": s_label,
+            "project_key": srv.get("project_key") or "",
+            "last_version": srv.get("last_version"),
+            "configured": bool(srv.get("configured")),
+            "error": srv.get("error"),
+            "analyzed": s_analyzed,
+            "pending": s_pending,
+            "other": s_other,
+        })
 
     all_sonar_versions: list[str] = []
     for srv in srv_list:
@@ -1037,6 +1122,11 @@ def check_project_versions(
     has_new_version = bool(newer_items)
     suggested_dump = newer_items[0]["path"] if newer_items else None
     suggested_version = (newer_items[0]["version"] or None) if newer_items else None
+    suggested_server_ids = (
+        (newer_items[0].get("newer_server_ids") or newer_items[0].get("missing_server_ids") or [])
+        if newer_items
+        else []
+    )
 
     cached_tags: list[str] = []
     if state:
@@ -1046,6 +1136,7 @@ def check_project_versions(
         "checked_at": utc_now_iso(),
         "sonar": sonar_info,
         "sonar_versions": all_sonar_versions,
+        "sonar_matrix": sonar_matrix,
         "min_version": eff_min_version,
         "ze_error": ze_error,
         "ze_dumps": ze_items,
@@ -1053,13 +1144,23 @@ def check_project_versions(
         "has_new_version": has_new_version,
         "suggested_dump": suggested_dump,
         "suggested_version": suggested_version,
+        "suggested_server_ids": suggested_server_ids,
         "known_git_tags": cached_tags,
     }
 
     if state is not None:
         proj_state = state.setdefault("projects", {}).setdefault(proj_id, {})
         proj_state["version_check"] = result
-    _emit(progress_cb, "Termine", 100, "Verification terminee.")
+    if has_new_version:
+        append_log(
+            log_path,
+            "INFO",
+            f"[{proj_name}] Verification terminee : {len(newer_items)} version(s) a builder — "
+            f"prochaine (plus petite) = {suggested_version or suggested_dump} -> serveurs {suggested_server_ids or ['defaut']}.",
+        )
+    else:
+        append_log(log_path, "INFO", f"[{proj_name}] Verification terminee : a jour avec SonarQube.")
+    _emit(progress_cb, "Terminé", 100, "Vérification terminée.")
     return result
 
 
@@ -1088,14 +1189,21 @@ def check_version_already_in_sonar(
     reachable = [s for s in srv_list if s.get("configured") and not s.get("error")]
 
     scanned_servers: list[str] = []
+    scanned_server_ids: list[str] = []
     missing_servers: list[str] = []
+    missing_server_ids: list[str] = []
     if ver or dump_path:
         for srv in reachable:
-            label = srv.get("server_name") or srv.get("server_id") or "Sonar"
+            sid = str(srv.get("server_id") or "")
+            label = srv.get("server_name") or sid or "Sonar"
             if version_in_sonar_set(ver, srv.get("versions") or [], dump_path):
                 scanned_servers.append(label)
+                if sid:
+                    scanned_server_ids.append(sid)
             else:
                 missing_servers.append(label)
+                if sid:
+                    missing_server_ids.append(sid)
 
     already_analyzed = bool(reachable) and bool(scanned_servers) and not missing_servers
     return {
@@ -1103,7 +1211,9 @@ def check_version_already_in_sonar(
         "version": ver,
         "project_key": sonar_info.get("project_key") or "",
         "scanned_servers": scanned_servers,
+        "scanned_server_ids": scanned_server_ids,
         "missing_servers": missing_servers,
+        "missing_server_ids": missing_server_ids,
         "sonar": sonar_info,
     }
 
@@ -1752,10 +1862,12 @@ def sync_single_project(
             _emit(progress_cb, "Termine", 100, "Aucun nouveau livrable.")
             return {"project_id": proj_id, "changed": False, "status": "UP_TO_DATE", "dump": latest_dump}
 
-    append_log(log_path, "INFO", f"[{proj_name}] Traitement du livrable : {latest_dump}")
+    append_log(log_path, "STEP", f"[{proj_name}] [ETAPE 1/4] Selection du livrable : {latest_dump}")
 
     # Garde-fou : ne jamais relancer le scan d'une version deja analysee dans SonarQube
     candidate_ver = (build_version_override or "").strip() or extract_version_from_ze_path(latest_dump)
+    append_log(log_path, "STEP", f"[{proj_name}] [ETAPE 2/4] Verification doublon SonarQube pour la version '{candidate_ver}'...")
+    _emit(progress_cb, "Étape 2/4 · Garde-fou Sonar", 25, f"Vérification Sonar pour {candidate_ver}...")
     sonar_guard = check_version_already_in_sonar(
         global_cfg,
         project,
@@ -1785,6 +1897,18 @@ def sync_single_project(
             "message": msg,
         }
 
+    # Si certains serveurs Sonar ont deja cette version, ne cibler que ceux qui ne l'ont pas encore
+    if sonar_guard["scanned_server_ids"] and sonar_guard["missing_server_ids"]:
+        append_log(
+            log_path,
+            "INFO",
+            f"[{proj_name}] Version {sonar_guard['version']} deja presente sur "
+            f"{', '.join(sonar_guard['scanned_servers'])} — envoi Sonar restreint a : "
+            f"{', '.join(sonar_guard['missing_servers'])}.",
+        )
+        sonar_server_ids_override = sonar_guard["missing_server_ids"]
+        sonar_version_override = None
+
     if dry_run:
         _emit(progress_cb, "Termine (Dry-run)", 100, f"Nouveau livrable detecte : {latest_dump}")
         return {
@@ -1799,22 +1923,30 @@ def sync_single_project(
     detected_ref = extract_version_from_ze_path(latest_dump) or ""
 
     if push_mode == "gitlab_ci":
-        _emit(progress_cb, "Délégation GitLab CI", 50, "L'import ZE sera exécuté par le pipeline GitLab CI si absent de GitLab...")
+        _emit(progress_cb, "Étape 3/4 · Délégation GitLab CI", 55, "Import ZE délégué au pipeline GitLab CI...")
         append_log(
             log_path,
-            "INFO",
-            f"[{proj_name}] Mode push gitlab_ci : import ZE delegue au pipeline ({latest_dump}).",
+            "STEP",
+            f"[{proj_name}] [ETAPE 3/4] Mode push gitlab_ci : import ZE delegue au pipeline ({latest_dump}).",
         )
     else:
         with tempfile.TemporaryDirectory(prefix=f"ze_{proj_id}_") as tmp_dir:
-            _emit(progress_cb, "Telechargement ZE", 30, f"Recuperation de {posixpath.basename(latest_dump)}...")
+            _emit(progress_cb, "Étape 3/4 · Téléchargement ZE", 35, f"Récupération de {posixpath.basename(latest_dump)}...")
+            append_log(log_path, "STEP", f"[{proj_name}] [ETAPE 3/4] Telechargement du dump ZE : {latest_dump}")
             local_zip = download_ze_dump(global_cfg, latest_dump, Path(tmp_dir), ze_env_path=ze_env_path)
+            size_mb = local_zip.stat().st_size / (1024 * 1024)
             zip_hash = sha256_file(local_zip)
+            append_log(log_path, "INFO", f"[{proj_name}] Archive telechargee ({size_mb:.2f} Mo, SHA256={zip_hash[:12]}...).")
 
-            _emit(progress_cb, "Inspection Git", 45, "Lecture des branches et tags du depot...")
+            _emit(progress_cb, "Étape 3/4 · Inspection Git", 48, "Lecture des branches et tags du dépôt...")
             refs = extract_all_refs_from_zip(local_zip)
             proj_state["known_git_tags"] = refs["tags"][:30]
             proj_state["known_git_branches"] = refs["branches"][:20]
+            append_log(
+                log_path,
+                "INFO",
+                f"[{proj_name}] Inspection archive : {len(refs['tags'])} tag(s), {len(refs['branches'])} branche(s).",
+            )
 
             if not force and not dump_override and zip_hash == proj_state.get("last_dump_sha256"):
                 append_log(
@@ -1873,14 +2005,15 @@ def sync_single_project(
             )
             _emit(
                 progress_cb,
-                "Declenchement GitLab CI",
+                "Étape 4/4 · Déclenchement GitLab CI",
                 85,
                 f"Lancement Build + Sonar (version={ver_to_build}, ref={ref_to_use})...",
             )
             append_log(
                 log_path,
-                "INFO",
-                f"[{proj_name}] Declenchement Build + Sonar sur GitLab (ref={ref_to_use}, version={ver_to_build})...",
+                "STEP",
+                f"[{proj_name}] [ETAPE 4/4] Declenchement GitLab CI (mode={pipeline_mode}, ref={ref_to_use}, "
+                f"version={ver_to_build}, serveurs={sonar_server_ids_override or 'projet'})...",
             )
             pipeline_info = trigger_gitlab_pipeline(
                 global_cfg,

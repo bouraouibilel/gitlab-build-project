@@ -114,6 +114,9 @@ variables:
       emit_env() {
         printf "export %s='%s'\n" "$1" "$(printf '%s' "$2" | sed "s/'/'\\\\''/g")"
       }
+      step_log() {
+        printf '[%s] [ETAPE] %s\n' "$(date '+%H:%M:%S')" "$*"
+      }
       resolve_sonar_token() {
         local tid="$1"
         local upper
@@ -147,11 +150,12 @@ import_dump_job:
       when: never
     - when: on_success
   script:
+    - step_log "IMPORT 1/4 — Préparation des scripts ZE/Import sur ${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts"
     - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}/scripts"
     - scp -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/scripts/ze/dumpze.sh ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/dumpze.sh
     - scp -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/scripts/remote/import-tma-zip.sh ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/import-tma-zip.sh
     - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "chmod +x ${RESOLVED_WORK_DIR}/scripts/dumpze.sh ${RESOLVED_WORK_DIR}/scripts/import-tma-zip.sh"
-    - echo "Vérification de la présence de ${TARGET_VERSION} dans ${RESOLVED_GIT_URL}..."
+    - step_log "IMPORT 2/4 — Vérification de la présence de ${TARGET_VERSION} dans ${RESOLVED_GIT_URL}"
     - |
       {
         emit_env RESOLVED_WORK_DIR "${RESOLVED_WORK_DIR}"
@@ -210,10 +214,11 @@ build_job:
       when: never
     - when: on_success
   script:
+    - step_log "BUILD 1/2 — Déploiement de build.sh vers ${SSH_HOST}:${RESOLVED_WORK_DIR}"
     - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}"
     - scp -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${BUILD_SCRIPT_PATH} ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/build.sh
     - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "chmod +x ${RESOLVED_WORK_DIR}/build.sh"
-    - echo "Lancement du build pour ${RESOLVED_APP_NAME} (${TARGET_VERSION})..."
+    - step_log "BUILD 2/2 — Compilation Maven pour ${RESOLVED_APP_NAME} (version=${TARGET_VERSION}, profils=${MAVEN_PROFILES:-defaut})"
     - |
       {
         emit_env APP_NAME "${RESOLVED_APP_NAME}"
@@ -241,7 +246,7 @@ jacoco_job:
       when: never
     - when: on_success
   script:
-    - echo "Exécution du rapport JaCoCo pour ${RESOLVED_APP_NAME} (${TARGET_VERSION})..."
+    - step_log "JACOCO 1/1 — Tests unitaires et couverture JaCoCo pour ${RESOLVED_APP_NAME} (${TARGET_VERSION})"
     - |
       {
         emit_env APP_NAME "${RESOLVED_APP_NAME}"
@@ -264,10 +269,12 @@ sonar_job:
   stage: quality
   <<: *ssh_setup
   script:
+    - step_log "SONAR 1/2 — Déploiement de build.sh vers ${SSH_HOST}:${RESOLVED_WORK_DIR}"
     - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}"
     - scp -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${BUILD_SCRIPT_PATH} ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/build.sh
     - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "chmod +x ${RESOLVED_WORK_DIR}/build.sh"
     - TARGET_LIST="${SONAR_TARGETS:-$SONAR_VERSION}"
+    - step_log "SONAR 2/2 — Serveur(s) ciblé(s) : ${TARGET_LIST}"
     - |
       IFS=','
       for raw_target in ${TARGET_LIST}; do
@@ -293,6 +300,20 @@ sonar_job:
           cat <<'EOF'
       set -euo pipefail
       cd "${BUILD_WORK_DIR}"
+      # Garde-fou par serveur Sonar : ignorer l'import si TARGET_VERSION existe deja sur ce serveur Sonar
+      CHECK_KEY="${SONAR_PROJECT_KEY:-}"
+      POM_PATH="${BUILD_WORK_DIR}/${APP_NAME}-${TARGET_VERSION}${POM_SUBDIR:+/${POM_SUBDIR}}/pom.xml"
+      if [ -z "${CHECK_KEY}" ] && [ -f "${POM_PATH}" ] && command -v python3 >/dev/null 2>&1; then
+        CHECK_KEY="$(python3 -c "import sys,xml.etree.ElementTree as ET; r=ET.parse(sys.argv[1]).getroot(); t=lambda e,n: next(((c.text or '').strip() for c in e if c.tag.split('}')[-1]==n),''); g=t(r,'groupId') or next((t(c,'groupId') for c in r if c.tag.split('}')[-1]=='parent'),''); a=t(r,'artifactId'); print(f'{g}:{a}' if g and a else '')" "${POM_PATH}" 2>/dev/null || true)"
+      fi
+      if [ -n "${SONAR_HOST_URL:-}" ] && [ -n "${CHECK_KEY}" ] && command -v curl >/dev/null 2>&1; then
+        SONAR_API_URL="${SONAR_HOST_URL%/}/api/project_analyses/search?project=${CHECK_KEY}&ps=100"
+        RESP_JSON="$(curl -sk --max-time 15 ${SONAR_TOKEN:+-u "${SONAR_TOKEN}:"} "${SONAR_API_URL}" 2>/dev/null || true)"
+        if printf '%s' "${RESP_JSON}" | grep -Eq "\"(projectVersion|name)\"[[:space:]]*:[[:space:]]*\"[vV]?${TARGET_VERSION}\""; then
+          echo "Version ${TARGET_VERSION} déjà présente sur ${TARGET_SONAR_ID} (${CHECK_KEY}) — import Sonar ignoré."
+          exit 0
+        fi
+      fi
       source ./build.sh "${TARGET_VERSION}" sonar "${TARGET_SONAR_ID}"
       EOF
         } | ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s; then

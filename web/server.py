@@ -312,7 +312,7 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
     if pipeline_mode not in ("full", "sonar_only"):
         pipeline_mode = "full"
 
-    # Garde-fou : bloquer la relance si la version est deja analysee sur tous les serveurs Sonar cibles
+    # Garde-fou : filtrer les serveurs Sonar ayant deja cette version, ou bloquer si tous l'ont deja
     target_ver_check = version_override or ref_override or ""
     if not target_ver_check and ze_dump:
         target_ver_check = sp.extract_version_from_ze_path(ze_dump)
@@ -331,6 +331,9 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
             f"Version {guard['version'] or target_ver_check} deja analysee dans SonarQube "
             f"({srv_names}, cle {guard['project_key']}) — relance bloquee."
         )
+    if guard["scanned_server_ids"] and guard["missing_server_ids"]:
+        sonar_server_ids_override = guard["missing_server_ids"]
+        sonar_version_override = None
 
     if push_ze and ze_dump and pipeline_mode != "sonar_only":
         if not SYNC_LOCK.acquire(blocking=False):
@@ -1150,13 +1153,84 @@ class AppHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/projects/") and path.endswith("/trigger-ci"):
             proj_id = urllib.parse.unquote(path[len("/api/projects/") : -len("/trigger-ci")])
-            # Verification synchrone avant de lancer en arriere-plan pour bloquer immediatement un doublon Sonar
             with CONFIG_LOCK:
                 cfg_chk = sp.load_config(CONFIG_PATH)
                 proj_chk = next((p for p in cfg_chk["projects"] if p.get("id") == proj_id), None)
             if not proj_chk:
                 self.send_json(HTTPStatus.NOT_FOUND, {"error": "Projet introuvable"})
                 return
+
+            # Mode batch (plusieurs versions / serveurs selectionnes) -> tri croissant (plus petite version d'abord)
+            batch_items = body.get("batch")
+            if isinstance(batch_items, list) and batch_items:
+                sorted_batch = sorted(
+                    batch_items,
+                    key=lambda it: (
+                        sp.parse_version_key(str(it.get("build_version") or it.get("ref") or "")),
+                        str(it.get("ze_dump") or ""),
+                    ),
+                )
+                filtered_batch: list[dict[str, Any]] = []
+                skipped_msgs: list[str] = []
+                for item in sorted_batch:
+                    item_body = {
+                        **body,
+                        "batch": None,
+                        "ze_dump": (item.get("ze_dump") or "").strip(),
+                        "build_version": (item.get("build_version") or "").strip(),
+                        "ref": (item.get("ref") or item.get("build_version") or "").strip(),
+                        "sonar_server_ids": item.get("sonar_server_ids") or body.get("sonar_server_ids"),
+                    }
+                    g_chk = sp.check_version_already_in_sonar(
+                        cfg_chk["global"],
+                        proj_chk,
+                        target_version=item_body["build_version"] or item_body["ref"],
+                        dump_path=item_body["ze_dump"],
+                        sonar_key_override=(body.get("sonar_project_key") or "").strip() or None,
+                        sonar_server_ids_override=item_body["sonar_server_ids"],
+                    )
+                    if g_chk["already_analyzed"]:
+                        skipped_msgs.append(f"{g_chk['version']} ({', '.join(g_chk['scanned_servers'])})")
+                        continue
+                    if g_chk["scanned_server_ids"] and g_chk["missing_server_ids"]:
+                        item_body["sonar_server_ids"] = g_chk["missing_server_ids"]
+                    filtered_batch.append(item_body)
+
+                if not filtered_batch:
+                    self.send_json(
+                        HTTPStatus.CONFLICT,
+                        {"error": f"Toutes les versions sélectionnées sont déjà analysées dans SonarQube : {', '.join(skipped_msgs)}."},
+                    )
+                    return
+
+                def _run_batch() -> dict[str, Any]:
+                    results = []
+                    total = len(filtered_batch)
+                    for idx, item_b in enumerate(filtered_batch, start=1):
+                        v_lbl = item_b.get("build_version") or item_b.get("ze_dump") or f"#{idx}"
+                        set_project_progress(
+                            proj_id,
+                            "build",
+                            f"File {idx}/{total}",
+                            int((idx - 1) * 100 / total),
+                            f"Lancement version {v_lbl} -> {', '.join(item_b.get('sonar_server_ids') or [])}...",
+                            True,
+                        )
+                        results.append(run_trigger_ci_job(proj_id, item_b))
+                    return {"batch_results": results, "skipped": skipped_msgs}
+
+                if run_async:
+                    set_project_progress(proj_id, "build", "Démarrage", 5, f"Lancement de {len(filtered_batch)} version(s) (ordre croissant)...", True)
+                    threading.Thread(target=lambda: _safe_bg(_run_batch), daemon=True).start()
+                    self.send_json(
+                        HTTPStatus.ACCEPTED,
+                        {"started": True, "queued": len(filtered_batch), "skipped": skipped_msgs, "progress": snapshot_progress()},
+                    )
+                    return
+                self.send_json(HTTPStatus.OK, _run_batch())
+                return
+
+            # Verification synchrone avant de lancer en arriere-plan pour bloquer immediatement un doublon Sonar
             ze_dump_chk = (body.get("ze_dump") or "").strip()
             ver_chk = (body.get("build_version") or body.get("ref") or "").strip()
             guard_chk = sp.check_version_already_in_sonar(
@@ -1180,6 +1254,8 @@ class AppHandler(BaseHTTPRequestHandler):
                     },
                 )
                 return
+            if guard_chk["scanned_server_ids"] and guard_chk["missing_server_ids"]:
+                body = {**body, "sonar_server_ids": guard_chk["missing_server_ids"], "sonar_version": ""}
             if run_async:
                 set_project_progress(proj_id, "build", "Démarrage", 5, "Lancement du build...", True)
                 threading.Thread(target=lambda: _safe_bg(lambda: run_trigger_ci_job(proj_id, body)), daemon=True).start()

@@ -70,9 +70,17 @@ TOKEN_VAR="SONAR_TOKEN_${CIBLE_KEY}"
 sHost="${SONAR_HOST_URL:-${!HOST_VAR:-}}"
 login="${SONAR_TOKEN:-${!TOKEN_VAR:-}}"
 
+log_step() {
+    printf '[%s] [BUILD] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
+}
+
 echo "----------------------------------------------------"
 echo "Application : $APP_NAME | Version : $TAG_VERSION | Action : $ACTION | Cible Sonar : $CIBLE ($sHost)"
 echo "Repertoire  : $PROJET_GIT_PATH"
+log_step() {
+    printf '[%s] [BUILD] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
+}
+
 echo "----------------------------------------------------"
 
 mkdir -p "$PROJET_BASE_PATH"
@@ -181,21 +189,33 @@ set_profile_args() {
 
 handle_failure() {
     local log_file="$1"
-    echo "----------------------------------------------------"
+    log_step() {
+    printf '[%s] [BUILD] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
+}
+
+echo "----------------------------------------------------"
     echo "ERREUR : L'etape '$ACTION' a echoue pour $APP_NAME ($TAG_VERSION) !"
     if [ -n "$log_file" ] && [ -f "$log_file" ]; then
         echo "Dernieres lignes du fichier de log ($log_file) :"
-        echo "----------------------------------------------------"
+        log_step() {
+    printf '[%s] [BUILD] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
+}
+
+echo "----------------------------------------------------"
         tail -n 30 "$log_file"
     fi
-    echo "----------------------------------------------------"
+    log_step() {
+    printf '[%s] [BUILD] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
+}
+
+echo "----------------------------------------------------"
     exit 1
 }
 
 # --- Traitement selon l'action ---
 case "$ACTION" in
   "build")
-    echo "Etape : Build du projet $APP_NAME (Compilation & Install)..."
+    log_step "[1/4] Demarrage du build pour $APP_NAME (version=$TAG_VERSION)..."
 
     if [ -z "$GIT_REPO_URL" ]; then
         echo "Erreur : GIT_REPO_URL non defini pour le clonage."
@@ -206,11 +226,11 @@ case "$ACTION" in
     cleanup_old_builds
     rm -rf "$PROJET_DIR"
 
-    echo "Clonage du depot : $GIT_REPO_URL ..."
+    log_step "[2/4] Clonage du depot Git : $GIT_REPO_URL ..."
     git clone "$GIT_REPO_URL" "$PROJET_DIR" || handle_failure ""
 
     cd "$PROJET_DIR"
-    echo "Checkout de la ref/tag $TAG_VERSION..."
+    log_step "[3/4] Checkout de la ref/tag $TAG_VERSION..."
     git checkout -f "$TAG_VERSION" || handle_failure ""
 
     load_app_env
@@ -218,7 +238,7 @@ case "$ACTION" in
     cd "$PROJET_MVN_DIR"
 
     LOG_FILE="$PROJET_BASE_PATH/maven_compile_${TAG_VERSION}.log"
-    echo "Execution de Maven dans ${PROJET_MVN_DIR} (profils='${MAVEN_PROFILES}', logs dans $LOG_FILE)..."
+    log_step "[4/4] Compilation Maven dans ${PROJET_MVN_DIR} (profils='${MAVEN_PROFILES}', log=$LOG_FILE)..."
 
     mvn_m1_2 -Dfile.encoding=UTF-8 \
       -e -U \
@@ -231,10 +251,11 @@ case "$ACTION" in
       ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} \
       -Djava.io.tmpdir="$JAVA_TMP_DIR" \
       > "$LOG_FILE" 2>&1 || handle_failure "$LOG_FILE"
+    log_step "Compilation Maven terminee avec succes."
     ;;
 
   "jacoco")
-    echo "Etape : Tests et Generation JaCoCo pour $APP_NAME..."
+    log_step "[1/2] Preparation tests & JaCoCo pour $APP_NAME ($TAG_VERSION)..."
 
     if [ ! -d "$PROJET_GIT_PATH" ]; then
         echo "Dossier du projet introuvable : $PROJET_GIT_PATH. Veuillez lancer le 'build' en premier."
@@ -247,7 +268,7 @@ case "$ACTION" in
     cd "$PROJET_MVN_DIR"
 
     LOG_FILE="$PROJET_BASE_PATH/maven_test_jacoco_${TAG_VERSION}.log"
-    echo "Execution de JaCoCo dans ${PROJET_MVN_DIR} (profils='${MAVEN_PROFILES}')..."
+    log_step "[2/2] Execution tests & rapport JaCoCo dans ${PROJET_MVN_DIR} (profils='${MAVEN_PROFILES}', log=$LOG_FILE)..."
 
     mvn_m1_2 -e -U \
       ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} \
@@ -260,10 +281,11 @@ case "$ACTION" in
       org.jacoco:jacoco-maven-plugin:0.8.6:report \
       -Djava.io.tmpdir="$JAVA_TMP_DIR" \
       > "$LOG_FILE" 2>&1 || handle_failure "$LOG_FILE"
+    log_step "Rapport JaCoCo genere avec succes."
     ;;
 
   "sonar")
-    echo "Etape : Analyse SonarQube sur $sHost pour $APP_NAME..."
+    log_step "[1/2] Preparation analyse SonarQube sur $sHost pour $APP_NAME ($TAG_VERSION)..."
 
     if [ ! -d "$PROJET_GIT_PATH" ]; then
         echo "Dossier du projet introuvable : $PROJET_GIT_PATH. Veuillez lancer le 'build' en premier."
@@ -313,7 +335,15 @@ case "$ACTION" in
     ;;
 esac
 
+log_step() {
+    printf '[%s] [BUILD] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
+}
+
 echo "----------------------------------------------------"
 echo "Succes : L'etape '$ACTION' s'est terminee correctement pour $APP_NAME."
+log_step() {
+    printf '[%s] [BUILD] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
+}
+
 echo "----------------------------------------------------"
 exit 0
