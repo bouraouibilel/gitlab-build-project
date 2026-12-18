@@ -1060,6 +1060,16 @@ class AppHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/api/gitlab/sync-ci-vars":
+            with CONFIG_LOCK:
+                cfg = sp.load_config(CONFIG_PATH)
+            try:
+                res = sp.sync_config_to_gitlab_ci(cfg["global"], ze_env_path=ZE_ENV_PATH, log_path=LOG_PATH)
+                self.send_json(HTTPStatus.OK, res)
+            except Exception as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
         if path == "/api/detect-sonar-key":
             gitlab_path = (body.get("gitlab_project_path") or "").strip()
             ref = (body.get("ref") or "").strip()

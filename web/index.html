@@ -606,8 +606,10 @@
           <label class="check-row"><input type="checkbox" id="gScheduler"> Activer le planificateur automatique intégré au serveur web</label>
           <label class="check-row"><input type="checkbox" id="gInsecureTls"> Ignorer la vérification TLS GitLab</label>
         </div>
-        <div style="margin-top:14px;">
+        <div style="margin-top:14px; display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
           <button type="submit" class="btn btn-primary">Sauvegarder les paramètres globaux</button>
+          <button type="button" class="btn" id="btnSyncGitlabVars" onclick="syncConfigToGitlabCi()">Synchroniser config &rarr; GitLab CI</button>
+          <span class="help" id="syncGitlabVarsInfo" style="margin:0;"></span>
         </div>
       </form>
     </details>
@@ -1948,6 +1950,29 @@ async function testProjectPattern() {
     }
   } catch (err) {
     box.innerHTML = `<span style="color:#b91c1c;">${escapeHtml(err.message)}</span>`;
+  }
+}
+
+async function syncConfigToGitlabCi() {
+  const btn = document.getElementById("btnSyncGitlabVars");
+  const info = document.getElementById("syncGitlabVarsInfo");
+  if (btn) btn.disabled = true;
+  if (info) info.textContent = "Synchronisation vers GitLab CI...";
+  try {
+    const res = await api("/api/gitlab/sync-ci-vars", { method: "POST", body: JSON.stringify({}) });
+    const count = (res.synced || []).length;
+    const errCount = (res.errors || []).length;
+    const msg = errCount
+      ? `${count} variable(s) synchronisée(s), ${errCount} erreur(s) : ${(res.errors || []).join(" | ")}`
+      : `${count} variable(s) synchronisée(s) vers GitLab CI (${(res.synced || []).join(", ") || "aucune"}).`;
+    if (info) info.textContent = msg;
+    showToast(msg, errCount > 0);
+    refreshLogs();
+  } catch (err) {
+    if (info) info.textContent = err.message;
+    showToast(err.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 

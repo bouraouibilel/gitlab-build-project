@@ -1379,19 +1379,22 @@ def resolve_ci_project_target(
     return app_project_path, False, central_ref
 
 
-def sync_sonar_tokens_to_gitlab_ci(
+def sync_config_to_gitlab_ci(
     global_cfg: dict[str, Any],
+    ze_env_path: Path = DEFAULT_ZE_ENV_PATH,
     log_path: Path = DEFAULT_LOG_PATH,
-) -> list[str]:
+) -> dict[str, Any]:
     """
-    Synchronise automatiquement les tokens des serveurs SonarQube (SONAR_TOKEN_<ID>)
-    vers Settings -> CI/CD -> Variables du projet GitLab CI central (masked=True, protected=False).
+    Synchronise la configuration (tokens/URLs SonarQube, ZE SFTP, SSH serveur de build)
+    vers Settings -> CI/CD -> Variables du projet GitLab CI central (protected=False, masked=True pour les secrets).
     """
     gitlab_url = (global_cfg.get("gitlab_url") or "").strip().rstrip("/")
     api_token = (global_cfg.get("gitlab_api_token") or "").strip()
     ci_proj = (global_cfg.get("gitlab_ci_project_path") or "").strip()
     if not gitlab_url or not api_token or not ci_proj:
-        return []
+        raise RuntimeError(
+            "gitlab_url, gitlab_api_token et gitlab_ci_project_path sont requis pour synchroniser les variables GitLab CI."
+        )
 
     encoded_proj = urllib.parse.quote(ci_proj, safe="")
     insecure = bool(global_cfg.get("gitlab_insecure_tls", False))
@@ -1402,18 +1405,43 @@ def sync_sonar_tokens_to_gitlab_ci(
         "Accept": "application/json",
     }
 
-    synced: list[str] = []
+    vars_to_sync: list[tuple[str, str, bool]] = []  # (key, value, is_secret)
     for srv in global_cfg.get("sonar_servers") or []:
         sid = str(srv.get("id") or "").strip()
-        tok = str(srv.get("token") or "").strip()
-        if not sid or not tok:
+        if not sid:
             continue
-        var_key = "SONAR_TOKEN_" + re.sub(r"[^A-Za-z0-9_]", "_", sid).upper()
-        # GitLab n'accepte masked=True que pour des valeurs >= 8 caracteres sans espaces
-        can_mask = len(tok) >= 8 and not any(c.isspace() for c in tok)
+        suffix = re.sub(r"[^A-Za-z0-9_]", "_", sid).upper()
+        url = str(srv.get("url") or "").strip().rstrip("/")
+        tok = str(srv.get("token") or "").strip()
+        if url:
+            vars_to_sync.append((f"SONAR_HOST_URL_{suffix}", url, False))
+        if tok:
+            vars_to_sync.append((f"SONAR_TOKEN_{suffix}", tok, True))
+
+    ze = load_ze_env(ze_env_path)
+    for k, is_secret in (
+        ("ZE_SFTP_HOST", False),
+        ("ZE_SFTP_PORT", False),
+        ("ZE_SFTP_USER", False),
+        ("ZE_SFTP_PASSWORD", True),
+        ("ZE_SSH_KEY_PATH", False),
+    ):
+        val = str(ze.get(k) or "").strip()
+        if val:
+            vars_to_sync.append((k, val, is_secret))
+
+    if (global_cfg.get("remote_user") or "").strip():
+        vars_to_sync.append(("SSH_USER", str(global_cfg["remote_user"]).strip(), False))
+    if (global_cfg.get("remote_host") or "").strip():
+        vars_to_sync.append(("SSH_HOST", str(global_cfg["remote_host"]).strip(), False))
+
+    synced: list[str] = []
+    errors: list[str] = []
+    for var_key, val, is_secret in vars_to_sync:
+        can_mask = is_secret and len(val) >= 8 and not any(c.isspace() for c in val)
         payload = json.dumps({
             "key": var_key,
-            "value": tok,
+            "value": val,
             "protected": False,
             "masked": can_mask,
         }).encode("utf-8")
@@ -1430,16 +1458,39 @@ def sync_sonar_tokens_to_gitlab_ci(
                     req_post = urllib.request.Request(post_url, data=payload, headers=headers, method="POST")
                     with urllib.request.urlopen(req_post, timeout=15, context=ssl_ctx):
                         synced.append(var_key)
+                except urllib.error.HTTPError as exc2:
+                    body2 = exc2.read().decode("utf-8", errors="replace")
+                    msg = f"{var_key} (HTTP {exc2.code}: {body2[:120]})"
+                    errors.append(msg)
+                    append_log(log_path, "WARN", f"Sync variable GitLab CI echouee : {msg}")
                 except Exception as exc2:
-                    append_log(log_path, "WARN", f"Sync variable GitLab CI {var_key} echouee : {exc2}")
+                    msg = f"{var_key} ({exc2})"
+                    errors.append(msg)
+                    append_log(log_path, "WARN", f"Sync variable GitLab CI echouee : {msg}")
             else:
-                append_log(log_path, "WARN", f"Sync variable GitLab CI {var_key} echouee (HTTP {exc.code}).")
+                body = exc.read().decode("utf-8", errors="replace")
+                msg = f"{var_key} (HTTP {exc.code}: {body[:120]})"
+                errors.append(msg)
+                append_log(log_path, "WARN", f"Sync variable GitLab CI echouee : {msg}")
         except Exception as exc:
-            append_log(log_path, "WARN", f"Sync variable GitLab CI {var_key} echouee : {exc}")
+            msg = f"{var_key} ({exc})"
+            errors.append(msg)
+            append_log(log_path, "WARN", f"Sync variable GitLab CI echouee : {msg}")
 
     if synced:
-        append_log(log_path, "INFO", f"Variables Sonar synchronisees dans GitLab CI ({ci_proj}) : {', '.join(synced)}")
-    return synced
+        append_log(log_path, "INFO", f"Variables synchronisees dans GitLab CI ({ci_proj}) : {', '.join(synced)}")
+    return {"project": ci_proj, "synced": synced, "errors": errors}
+
+
+def sync_sonar_tokens_to_gitlab_ci(
+    global_cfg: dict[str, Any],
+    log_path: Path = DEFAULT_LOG_PATH,
+) -> list[str]:
+    try:
+        res = sync_config_to_gitlab_ci(global_cfg, log_path=log_path)
+        return res.get("synced", [])
+    except Exception:
+        return []
 
 
 def trigger_gitlab_pipeline(
