@@ -455,7 +455,7 @@
           </div>
           <div>
             <label for="projTriggerToken">GitLab Trigger Token (projet, optionnel)</label>
-            <input type="password" id="projTriggerToken" placeholder="optionnel si Token API global défini">
+            <input type="password" id="projTriggerToken" autocomplete="new-password" placeholder="optionnel si Token API global défini">
             <div class="help" id="projTriggerTokenStatus"></div>
             <label class="check-row" id="projClearTriggerWrap" style="display:none; margin-top:4px; font-size:12px;">
               <input type="checkbox" id="projClearTriggerToken"> Effacer le trigger token enregistré
@@ -533,7 +533,7 @@
           </div>
           <div>
             <label for="gZePassword">Mot de passe SFTP ZE</label>
-            <input type="password" id="gZePassword" placeholder="laisser vide pour conserver">
+            <input type="password" id="gZePassword" autocomplete="new-password" placeholder="laisser vide pour conserver">
             <div class="help" id="gZePassStatus"></div>
           </div>
           <div>
@@ -562,7 +562,7 @@
           </div>
           <div>
             <label for="gGitlabToken">GitLab API Token (PRIVATE-TOKEN)</label>
-            <input type="password" id="gGitlabToken" placeholder="laisser vide pour conserver">
+            <input type="password" id="gGitlabToken" autocomplete="new-password" placeholder="laisser vide pour conserver">
             <div class="help" id="gTokenStatus"></div>
           </div>
           <div>
@@ -1230,7 +1230,7 @@ function renderSonarServersTable(servers) {
       <td><input type="text" class="srv-name" value="${escapeHtml(s.name || "")}" placeholder="SonarQube 1"></td>
       <td><input type="text" class="srv-url" value="${escapeHtml(s.url || "")}" placeholder="https://sonar.exemple.local"></td>
       <td>
-        <input type="password" class="srv-token" value="" placeholder="${s.has_token ? "enregistré (vide = conserver)" : "token SonarQube"}">
+        <input type="password" class="srv-token" autocomplete="new-password" value="" placeholder="${s.has_token ? "enregistré (vide = conserver)" : "token SonarQube"}">
       </td>
       <td style="text-align:center;"><input type="checkbox" class="srv-insecure" ${s.insecure_tls ? "checked" : ""}></td>
       <td><button type="button" class="btn btn-sm btn-danger" onclick="removeSonarServerRow(this)">Supprimer</button></td>
@@ -1353,7 +1353,7 @@ function editProject(id) {
   document.getElementById("projMavenProfiles").value = p.maven_profiles || "";
   document.getElementById("projPomSubdir").value = p.pom_subdir || "";
   document.getElementById("projTriggerToken").value = "";
-  const hasTrig = Boolean(p.has_gitlab_trigger_token);
+  const hasTrig = Boolean(p.has_trigger_token);
   const clearTrig = document.getElementById("projClearTriggerToken");
   if (clearTrig) clearTrig.checked = false;
   const clearWrap = document.getElementById("projClearTriggerWrap");

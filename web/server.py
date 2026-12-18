@@ -1343,6 +1343,26 @@ def main() -> int:
     sched_thread = threading.Thread(target=scheduler_loop, args=(stop_event,), daemon=True)
     sched_thread.start()
 
+    # Diagnostic de demarrage : verifie le chargement effectif des fichiers de config et tokens
+    try:
+        startup_cfg = sp.load_config(CONFIG_PATH)
+        g_cfg = startup_cfg.get("global", {})
+        ze_cfg = sp.load_ze_env(ZE_ENV_PATH)
+        sonar_summary = ", ".join(
+            f"{s.get('id')}(token={'oui' if s.get('token') else 'non'})"
+            for s in (g_cfg.get("sonar_servers") or [])
+        ) or "aucun"
+        sp.append_log(
+            LOG_PATH,
+            "INFO",
+            f"Demarrage tma-sync | config={CONFIG_PATH} (existe={CONFIG_PATH.exists()}, projets={len(startup_cfg.get('projects') or [])}) "
+            f"| gitlab_url={g_cfg.get('gitlab_url') or '-'} | gitlab_token={'oui' if g_cfg.get('gitlab_api_token') else 'NON'} "
+            f"| ci_builder={g_cfg.get('gitlab_ci_project_path') or '-'} | push_mode={g_cfg.get('push_mode')} "
+            f"| sonar=[{sonar_summary}] | ze_env={ZE_ENV_PATH} (host={ze_cfg.get('ZE_SFTP_HOST') or '-'}, pass={'oui' if ze_cfg.get('ZE_SFTP_PASSWORD') else 'non'})",
+        )
+    except Exception as exc:
+        sp.append_log(LOG_PATH, "ERROR", f"Erreur chargement config au demarrage ({CONFIG_PATH}) : {exc}")
+
     server = ThreadingHTTPServer((args.host, args.port), AppHandler)
     print(f"Interface web disponible sur http://{args.host}:{args.port}{BASE_PATH or '/'}", flush=True)
     try:
