@@ -952,11 +952,16 @@ class AppHandler(BaseHTTPRequestHandler):
                 if ze_updates:
                     sp.save_ze_env(ze_updates, ZE_ENV_PATH)
                 sp.save_config(cfg, CONFIG_PATH)
+            synced_ci_vars = sp.sync_sonar_tokens_to_gitlab_ci(cfg["global"], log_path=LOG_PATH)
             with STATE_LOCK:
                 state = sp.load_state(STATE_PATH)
             self.send_json(
                 HTTPStatus.OK,
-                {"config": mask_config_for_ui(cfg), "state": state.get("projects", {})},
+                {
+                    "config": mask_config_for_ui(cfg),
+                    "state": state.get("projects", {}),
+                    "synced_ci_vars": synced_ci_vars,
+                },
             )
             return
 

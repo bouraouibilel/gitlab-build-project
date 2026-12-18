@@ -1045,6 +1045,11 @@ def check_project_versions(
                 sonar_status = "below_min"
                 analyzed_all = False
                 is_newer = False
+            elif any(s.get("error") for s in srv_list):
+                # Serveur(s) Sonar en erreur (ex: 403 / timeout) : ne pas proposer a tort comme "a builder"
+                sonar_status = "unknown"
+                analyzed_all = False
+                is_newer = False
             else:
                 sonar_status = "unknown"
                 analyzed_all = False
@@ -1372,6 +1377,69 @@ def resolve_ci_project_target(
     if central_path:
         return central_path, (central_path != app_project_path), central_ref
     return app_project_path, False, central_ref
+
+
+def sync_sonar_tokens_to_gitlab_ci(
+    global_cfg: dict[str, Any],
+    log_path: Path = DEFAULT_LOG_PATH,
+) -> list[str]:
+    """
+    Synchronise automatiquement les tokens des serveurs SonarQube (SONAR_TOKEN_<ID>)
+    vers Settings -> CI/CD -> Variables du projet GitLab CI central (masked=True, protected=False).
+    """
+    gitlab_url = (global_cfg.get("gitlab_url") or "").strip().rstrip("/")
+    api_token = (global_cfg.get("gitlab_api_token") or "").strip()
+    ci_proj = (global_cfg.get("gitlab_ci_project_path") or "").strip()
+    if not gitlab_url or not api_token or not ci_proj:
+        return []
+
+    encoded_proj = urllib.parse.quote(ci_proj, safe="")
+    insecure = bool(global_cfg.get("gitlab_insecure_tls", False))
+    ssl_ctx = ssl._create_unverified_context() if insecure else None
+    headers = {
+        "PRIVATE-TOKEN": api_token,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+
+    synced: list[str] = []
+    for srv in global_cfg.get("sonar_servers") or []:
+        sid = str(srv.get("id") or "").strip()
+        tok = str(srv.get("token") or "").strip()
+        if not sid or not tok:
+            continue
+        var_key = "SONAR_TOKEN_" + re.sub(r"[^A-Za-z0-9_]", "_", sid).upper()
+        # GitLab n'accepte masked=True que pour des valeurs >= 8 caracteres sans espaces
+        can_mask = len(tok) >= 8 and not any(c.isspace() for c in tok)
+        payload = json.dumps({
+            "key": var_key,
+            "value": tok,
+            "protected": False,
+            "masked": can_mask,
+        }).encode("utf-8")
+
+        put_url = f"{gitlab_url}/api/v4/projects/{encoded_proj}/variables/{urllib.parse.quote(var_key, safe='')}"
+        post_url = f"{gitlab_url}/api/v4/projects/{encoded_proj}/variables"
+        try:
+            req_put = urllib.request.Request(put_url, data=payload, headers=headers, method="PUT")
+            with urllib.request.urlopen(req_put, timeout=15, context=ssl_ctx):
+                synced.append(var_key)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                try:
+                    req_post = urllib.request.Request(post_url, data=payload, headers=headers, method="POST")
+                    with urllib.request.urlopen(req_post, timeout=15, context=ssl_ctx):
+                        synced.append(var_key)
+                except Exception as exc2:
+                    append_log(log_path, "WARN", f"Sync variable GitLab CI {var_key} echouee : {exc2}")
+            else:
+                append_log(log_path, "WARN", f"Sync variable GitLab CI {var_key} echouee (HTTP {exc.code}).")
+        except Exception as exc:
+            append_log(log_path, "WARN", f"Sync variable GitLab CI {var_key} echouee : {exc}")
+
+    if synced:
+        append_log(log_path, "INFO", f"Variables Sonar synchronisees dans GitLab CI ({ci_proj}) : {', '.join(synced)}")
+    return synced
 
 
 def trigger_gitlab_pipeline(
