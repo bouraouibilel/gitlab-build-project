@@ -119,9 +119,15 @@ variables:
       }
       resolve_sonar_token() {
         local tid="$1"
-        local upper
+        local upper digits tok
         upper="$(printf '%s' "$tid" | tr '[:lower:]-' '[:upper:]_')"
-        eval "local tok=\${SONAR_TOKEN_${upper}:-}"
+        eval "tok=\${SONAR_TOKEN_${upper}:-}"
+        if [ -z "$tok" ]; then
+          digits="$(printf '%s' "$tid" | sed -n 's/^.*[^0-9]\([0-9][0-9]*\)$/\1/p')"
+          if [ -n "$digits" ]; then
+            eval "tok=\${SONAR_TOKEN_${digits}:-}"
+          fi
+        fi
         printf '%s' "${tok:-${SONAR_TOKEN:-}}"
       }
       resolve_sonar_url() {
@@ -131,9 +137,15 @@ variables:
           printf '%s' "$inline_url"
           return 0
         fi
-        local upper
+        local upper digits url
         upper="$(printf '%s' "$tid" | tr '[:lower:]-' '[:upper:]_')"
-        eval "local url=\${SONAR_HOST_URL_${upper}:-}"
+        eval "url=\${SONAR_HOST_URL_${upper}:-}"
+        if [ -z "$url" ]; then
+          digits="$(printf '%s' "$tid" | sed -n 's/^.*[^0-9]\([0-9][0-9]*\)$/\1/p')"
+          if [ -n "$digits" ]; then
+            eval "url=\${SONAR_HOST_URL_${digits}:-}"
+          fi
+        fi
         printf '%s' "${url:-${SONAR_HOST_URL:-}}"
       }
 

@@ -454,8 +454,12 @@
             <input type="text" id="projMinVersion" placeholder="ex: 2027.1 (vide = valeur globale)">
           </div>
           <div>
-            <label for="projTriggerToken">GitLab Trigger Token (projet)</label>
+            <label for="projTriggerToken">GitLab Trigger Token (projet, optionnel)</label>
             <input type="password" id="projTriggerToken" placeholder="optionnel si Token API global défini">
+            <div class="help" id="projTriggerTokenStatus"></div>
+            <label class="check-row" id="projClearTriggerWrap" style="display:none; margin-top:4px; font-size:12px;">
+              <input type="checkbox" id="projClearTriggerToken"> Effacer le trigger token enregistré
+            </label>
           </div>
         </div>
       </details>
@@ -1349,6 +1353,17 @@ function editProject(id) {
   document.getElementById("projMavenProfiles").value = p.maven_profiles || "";
   document.getElementById("projPomSubdir").value = p.pom_subdir || "";
   document.getElementById("projTriggerToken").value = "";
+  const hasTrig = Boolean(p.has_gitlab_trigger_token);
+  const clearTrig = document.getElementById("projClearTriggerToken");
+  if (clearTrig) clearTrig.checked = false;
+  const clearWrap = document.getElementById("projClearTriggerWrap");
+  if (clearWrap) clearWrap.style.display = hasTrig ? "flex" : "none";
+  const trigStatus = document.getElementById("projTriggerTokenStatus");
+  if (trigStatus) {
+    trigStatus.textContent = hasTrig
+      ? "Un Trigger Token projet est enregistré (prioritaire sur le token API global)."
+      : "Aucun Trigger Token projet (utilise le GitLab API Token global).";
+  }
   document.getElementById("projEnabled").checked = Boolean(p.enabled);
   document.getElementById("projAutoCi").checked = Boolean(p.auto_trigger_ci);
   document.getElementById("formTitle").textContent = `Modifier : ${p.name}`;
@@ -1396,6 +1411,7 @@ async function saveProject(e) {
     maven_profiles: document.getElementById("projMavenProfiles").value.trim(),
     pom_subdir: document.getElementById("projPomSubdir").value.trim().replace(/^\/+|\/+$/g, ""),
     gitlab_trigger_token: document.getElementById("projTriggerToken").value.trim(),
+    clear_trigger_token: Boolean(document.getElementById("projClearTriggerToken")?.checked),
     enabled: document.getElementById("projEnabled").checked,
     auto_trigger_ci: document.getElementById("projAutoCi").checked
   };

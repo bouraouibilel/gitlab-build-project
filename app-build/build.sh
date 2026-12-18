@@ -64,11 +64,20 @@ resolve_mvn_dir() {
 
 # --- Resolution generique du serveur SonarQube selon CIBLE (ex: sonar-1, sonar_prod) ---
 CIBLE_KEY="$(echo "$CIBLE" | tr '[:lower:]-' '[:upper:]_')"
+CIBLE_DIGITS="$(printf '%s' "$CIBLE" | sed -n 's/^.*[^0-9]\([0-9][0-9]*\)$/\1/p')"
 HOST_VAR="SONAR_HOST_URL_${CIBLE_KEY}"
 TOKEN_VAR="SONAR_TOKEN_${CIBLE_KEY}"
 
 sHost="${SONAR_HOST_URL:-${!HOST_VAR:-}}"
 login="${SONAR_TOKEN:-${!TOKEN_VAR:-}}"
+if [ -z "$sHost" ] && [ -n "$CIBLE_DIGITS" ]; then
+    HOST_DIGITS_VAR="SONAR_HOST_URL_${CIBLE_DIGITS}"
+    sHost="${!HOST_DIGITS_VAR:-}"
+fi
+if [ -z "$login" ] && [ -n "$CIBLE_DIGITS" ]; then
+    TOKEN_DIGITS_VAR="SONAR_TOKEN_${CIBLE_DIGITS}"
+    login="${!TOKEN_DIGITS_VAR:-}"
+fi
 
 log_step() {
     printf '[%s] [BUILD] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
