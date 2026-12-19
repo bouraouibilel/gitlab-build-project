@@ -25,6 +25,7 @@ stages:
   - test
   - quality
   - reports
+  - audit
   - mantis
   - deploy
 
@@ -68,6 +69,15 @@ variables:
   RUN_DIFF:
     value: "true"
     description: "Executer l'etape Rapport de diff Git ('true'/'false')"
+  RUN_AI_AUDIT:
+    value: "true"
+    description: "Executer l'etape Audit assiste par IA du delta de code ('true'/'false')"
+  AI_PROVIDER:
+    value: "openai_compat"
+    description: "Fournisseur IA pour l'audit du delta : 'openai_compat' (Ollama/vLLM/OpenAI) ou 'gemini'"
+  AI_MODEL:
+    value: ""
+    description: "Modele IA optionnel (defaut: gpt-4o-mini ou gemini-2.0-flash)"
   RUN_SONAR_REPORT:
     value: "true"
     description: "Executer l'etape Extraction mesures & vulnerabilites Sonar ('true'/'false')"
@@ -516,6 +526,65 @@ sonar_vulnerabilities_job:
     expire_in: 30 days
     paths:
       - reports/
+
+# ----------------------------------------------------
+# STAGE 4c: AUDIT DELTA DE CODE ASSISTÉ PAR IA (sur serveur de build)
+# ----------------------------------------------------
+ai_diff_audit_job:
+  stage: audit
+  <<: *ssh_setup
+  rules:
+    - if: '$RUN_AI_AUDIT == "false"'
+      when: never
+    - if: '$PIPELINE_MODE == "sonar_only"'
+      when: never
+    - when: on_success
+  script:
+    - REMOTE_GIT_DIR="${RESOLVED_WORK_DIR}/${RESOLVED_APP_NAME}-${TARGET_VERSION}"
+    - REMOTE_REPORT_DIR="${RESOLVED_WORK_DIR}/reports/${CI_PIPELINE_ID}"
+    - step_log "AUDIT IA 1/2 — Déploiement de ai-diff-audit.py vers ${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts"
+    - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}/scripts ${REMOTE_REPORT_DIR}"
+    - scp -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${CI_SCRIPTS_DIR}/ai-diff-audit.py ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/ai-diff-audit.py
+    - step_log "AUDIT IA 2/2 — Analyse du delta de code (IA ou heuristique locale)..."
+    - |
+      {
+        emit_env REMOTE_GIT_DIR "${REMOTE_GIT_DIR}"
+        emit_env RESOLVED_WORK_DIR "${RESOLVED_WORK_DIR}"
+        emit_env REMOTE_REPORT_DIR "${REMOTE_REPORT_DIR}"
+        emit_env AI_PROVIDER "${AI_PROVIDER:-openai_compat}"
+        emit_env AI_API_URL "${AI_API_URL:-}"
+        emit_env AI_API_KEY "${AI_API_KEY:-}"
+        emit_env AI_MODEL "${AI_MODEL:-}"
+        emit_env AI_MAX_DIFF_CHARS "${AI_MAX_DIFF_CHARS:-30000}"
+        cat <<'EOF'
+      set -euo pipefail
+      DIFF_JSON="${REMOTE_REPORT_DIR}/diff-report.json"
+      if [ ! -f "${DIFF_JSON}" ]; then
+        LATEST_DIFF="$(ls -1t "${RESOLVED_WORK_DIR}/reports/"*/diff-report.json 2>/dev/null | head -n 1 || true)"
+        if [ -n "${LATEST_DIFF}" ] && [ -f "${LATEST_DIFF}" ]; then
+          echo "Info : utilisation du dernier rapport diff existant : ${LATEST_DIFF}"
+          DIFF_JSON="${LATEST_DIFF}"
+        else
+          echo "Erreur : aucun diff-report.json trouve dans ${RESOLVED_WORK_DIR}/reports/. Executez d'abord l'etape Diff Git." >&2
+          exit 1
+        fi
+      fi
+      python3 "${RESOLVED_WORK_DIR}/scripts/ai-diff-audit.py" \
+        --diff-report "${DIFF_JSON}" \
+        --git-dir "${REMOTE_GIT_DIR}" \
+        --output-dir "${REMOTE_REPORT_DIR}" \
+        --insecure
+      EOF
+      } | ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
+    - mkdir -p reports
+    - scp -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST}:${REMOTE_REPORT_DIR}/ai-diff-audit.* reports/
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - reports/ai-diff-audit.html
+      - reports/ai-diff-audit.md
+      - reports/ai-diff-audit.json
 
 # ----------------------------------------------------
 # STAGE 5: CRÉATION TICKETS MANTISBT (sur serveur de build)

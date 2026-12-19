@@ -1551,6 +1551,7 @@ def trigger_gitlab_pipeline(
         ("jacoco", "RUN_JACOCO"),
         ("sonar", "RUN_SONAR"),
         ("diff", "RUN_DIFF"),
+        ("ai_audit", "RUN_AI_AUDIT"),
         ("sonar_report", "RUN_SONAR_REPORT"),
         ("mantis", "RUN_MANTIS"),
     )

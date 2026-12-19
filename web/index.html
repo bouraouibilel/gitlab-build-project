@@ -725,6 +725,7 @@
             <button type="button" class="btn btn-sm" onclick="applyStepPreset('sonar_only')">Sonar + Rapport</button>
             <button type="button" class="btn btn-sm" onclick="applyStepPreset('upload_only')">Upload Sonar seul</button>
             <button type="button" class="btn btn-sm" onclick="applyStepPreset('report_only')">Rapport seul</button>
+            <button type="button" class="btn btn-sm" onclick="applyStepPreset('audit_only')">Diff + Audit IA</button>
           </div>
         </div>
         <div id="mStepsChecklist" style="display:flex; flex-wrap:wrap; gap:8px 14px; font-size:12.5px;">
@@ -733,6 +734,7 @@
           <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="jacoco" checked onchange="onModalStepsChange()"> Tests &amp; JaCoCo</label>
           <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="sonar" checked onchange="onModalStepsChange()"> Upload Sonar</label>
           <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="diff" checked onchange="onModalStepsChange()"> Diff Git</label>
+          <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="ai_audit" checked onchange="onModalStepsChange()"> Audit IA</label>
           <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="sonar_report" checked onchange="onModalStepsChange()"> Extraction Sonar</label>
           <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="mantis" checked onchange="onModalStepsChange()"> Tickets GDA</label>
         </div>
@@ -1608,10 +1610,11 @@ function getSelectedModalSteps() {
 
 function applyStepPreset(preset) {
   const map = {
-    full: ["import", "build", "jacoco", "sonar", "diff", "sonar_report", "mantis"],
+    full: ["import", "build", "jacoco", "sonar", "diff", "ai_audit", "sonar_report", "mantis"],
     sonar_only: ["sonar", "sonar_report", "mantis"],
     upload_only: ["sonar"],
     report_only: ["sonar_report"],
+    audit_only: ["diff", "ai_audit"],
   };
   const wanted = new Set(map[preset] || map.full);
   document.querySelectorAll("#mStepsChecklist .m-step-cb").forEach(cb => {
@@ -1631,8 +1634,8 @@ function onModalStepsChange() {
   }
   const modeSel = document.getElementById("mPipelineMode");
   if (modeSel) {
-    if (steps.length === 7) modeSel.value = "full";
-    else if (!hasImport && !steps.includes("build") && !steps.includes("jacoco") && !steps.includes("diff")) modeSel.value = "sonar_only";
+    if (steps.length === 8) modeSel.value = "full";
+    else if (!hasImport && !steps.includes("build") && !steps.includes("jacoco") && !steps.includes("diff") && !steps.includes("ai_audit")) modeSel.value = "sonar_only";
     else modeSel.value = "custom";
   }
   if (submitBtn) {
