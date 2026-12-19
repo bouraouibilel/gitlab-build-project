@@ -1553,8 +1553,10 @@ def trigger_gitlab_pipeline(
         ("sonar", "RUN_SONAR"),
         ("diff", "RUN_DIFF"),
         ("ai_audit", "RUN_AI_AUDIT"),
+        ("deps", "RUN_DEPS_REPORT"),
         ("sonar_report", "RUN_SONAR_REPORT"),
         ("mantis", "RUN_MANTIS"),
+        ("summary", "RUN_RQL_SUMMARY"),
     )
     selected_set = {str(s).strip().lower() for s in steps} if steps is not None else None
     effective_mode = "custom" if selected_set is not None else ("sonar_only" if pipeline_mode == "sonar_only" else "full")
@@ -1660,8 +1662,10 @@ def build_initial_pipeline_steps(
         skip_sonar = "sonar" not in sel
         skip_diff = "diff" not in sel
         skip_audit = "ai_audit" not in sel
+        skip_deps = "deps" not in sel
         skip_sonar_report = "sonar_report" not in sel
         skip_mantis = "mantis" not in sel
+        skip_summary = "summary" not in sel
     else:
         is_sonar_only = pipeline_mode == "sonar_only"
         skip_import = is_sonar_only
@@ -1670,8 +1674,10 @@ def build_initial_pipeline_steps(
         skip_sonar = False
         skip_diff = is_sonar_only
         skip_audit = is_sonar_only
+        skip_deps = is_sonar_only
         skip_sonar_report = False
         skip_mantis = False
+        skip_summary = False
 
     steps: list[dict[str, Any]] = [
         {
@@ -1733,6 +1739,14 @@ def build_initial_pipeline_steps(
                 "duration": None,
             },
             {
+                "id": "deps",
+                "label": "Dépendances",
+                "kind": "deps",
+                "status": "skipped" if skip_deps else "pending",
+                "web_url": "",
+                "duration": None,
+            },
+            {
                 "id": "sonar_report",
                 "label": "Extraction Sonar",
                 "kind": "sonar_report",
@@ -1745,6 +1759,14 @@ def build_initial_pipeline_steps(
                 "label": "Tickets GDA",
                 "kind": "mantis",
                 "status": "skipped" if skip_mantis else "pending",
+                "web_url": "",
+                "duration": None,
+            },
+            {
+                "id": "summary",
+                "label": "Synthèse RQL",
+                "kind": "summary",
+                "status": "skipped" if skip_summary else "pending",
                 "web_url": "",
                 "duration": None,
             },
@@ -2001,8 +2023,10 @@ def fetch_gitlab_pipeline_status(
     post_mapping = (
         ("diff", ("diff_report_job", "diff_report")),
         ("ai_audit", ("ai_diff_audit_job", "ai_diff_audit")),
+        ("deps", ("deps_report_job", "deps_report")),
         ("sonar_report", ("sonar_vulnerabilities_job", "sonar_vulnerabilities_report")),
         ("mantis", ("mantis_tickets_job", "mantis_tickets")),
+        ("summary", ("rql_summary_job", "rql_summary")),
     )
     for kind, names in post_mapping:
         step_obj = next((st for st in steps if st.get("kind") == kind), None)

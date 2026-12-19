@@ -81,6 +81,12 @@ variables:
   RUN_SONAR_REPORT:
     value: "true"
     description: "Executer l'etape Extraction mesures & vulnerabilites Sonar ('true'/'false')"
+  RUN_DEPS_REPORT:
+    value: "true"
+    description: "Executer l'etape Analyse dependances Maven / SCA ('true'/'false')"
+  RUN_RQL_SUMMARY:
+    value: "true"
+    description: "Executer l'etape Generation du rapport de synthese RQL consolide ('true'/'false')"
   RUN_MANTIS:
     value: "true"
     description: "Executer l'etape Synchronisation tickets GDA / MantisBT ('true'/'false')"
@@ -587,6 +593,57 @@ ai_diff_audit_job:
       - reports/ai-diff-audit.json
 
 # ----------------------------------------------------
+# STAGE 4d: ANALYSE DÉPENDANCES MAVEN / SCA (sur serveur de build)
+# ----------------------------------------------------
+deps_report_job:
+  stage: reports
+  <<: *ssh_setup
+  rules:
+    - if: '$RUN_DEPS_REPORT == "false"'
+      when: never
+    - if: '$PIPELINE_MODE == "sonar_only"'
+      when: never
+    - when: on_success
+  script:
+    - REMOTE_GIT_DIR="${RESOLVED_WORK_DIR}/${RESOLVED_APP_NAME}-${TARGET_VERSION}"
+    - REMOTE_REPORT_DIR="${RESOLVED_WORK_DIR}/reports/${CI_PIPELINE_ID}"
+    - step_log "DEPS 1/2 — Déploiement de dependencies-report.py vers ${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts"
+    - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}/scripts ${REMOTE_REPORT_DIR}"
+    - scp -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${CI_SCRIPTS_DIR}/dependencies-report.py ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/dependencies-report.py
+    - step_log "DEPS 2/2 — Analyse dépendances (transitives, doublons, conflits, CVE, graphe)..."
+    - |
+      {
+        emit_env REMOTE_GIT_DIR "${REMOTE_GIT_DIR}"
+        emit_env REMOTE_REPORT_DIR "${REMOTE_REPORT_DIR}"
+        emit_env RESOLVED_WORK_DIR "${RESOLVED_WORK_DIR}"
+        emit_env POM_SUBDIR "${POM_SUBDIR}"
+        emit_env MAVEN_PROFILES "${MAVEN_PROFILES}"
+        emit_env TARGET_VERSION "${TARGET_VERSION}"
+        cat <<'EOF'
+      set -euo pipefail
+      if [ ! -d "${REMOTE_GIT_DIR}" ]; then
+        echo "Erreur : dossier de build introuvable pour la version ${TARGET_VERSION} (${REMOTE_GIT_DIR}). Executez d'abord l'etape Build." >&2
+        exit 1
+      fi
+      python3 "${RESOLVED_WORK_DIR}/scripts/dependencies-report.py" \
+        --project-dir "${REMOTE_GIT_DIR}" \
+        --pom-subdir "${POM_SUBDIR}" \
+        --maven-profiles "${MAVEN_PROFILES}" \
+        --output-dir "${REMOTE_REPORT_DIR}"
+      EOF
+      } | ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
+    - mkdir -p reports
+    - scp -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST}:${REMOTE_REPORT_DIR}/dependencies-report.* ${SSH_USER}@${SSH_HOST}:${REMOTE_REPORT_DIR}/dependencies.dot reports/
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - reports/dependencies-report.html
+      - reports/dependencies-report.md
+      - reports/dependencies-report.json
+      - reports/dependencies.dot
+
+# ----------------------------------------------------
 # STAGE 5: CRÉATION TICKETS MANTISBT (sur serveur de build)
 # ----------------------------------------------------
 mantis_tickets_job:
@@ -656,3 +713,44 @@ mantis_tickets_job:
     expire_in: 30 days
     paths:
       - reports/mantis-sync-summary.json
+
+# ----------------------------------------------------
+# STAGE 6: RAPPORT DE SYNTHÈSE RQL CONSOLIDÉ (Sommaire, Plan de remédiation)
+# ----------------------------------------------------
+rql_summary_job:
+  stage: deploy
+  <<: *ssh_setup
+  rules:
+    - if: '$RUN_RQL_SUMMARY == "false"'
+      when: never
+    - when: on_success
+  script:
+    - REMOTE_REPORT_DIR="${RESOLVED_WORK_DIR}/reports/${CI_PIPELINE_ID}"
+    - step_log "SYNTHESE RQL 1/2 — Déploiement de generate-rql-summary.py vers ${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts"
+    - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}/scripts ${REMOTE_REPORT_DIR}"
+    - scp -o StrictHostKeyChecking=no ${CI_PROJECT_DIR}/${CI_SCRIPTS_DIR}/generate-rql-summary.py ${SSH_USER}@${SSH_HOST}:${RESOLVED_WORK_DIR}/scripts/generate-rql-summary.py
+    - step_log "SYNTHESE RQL 2/2 — Consolidation des rapports disponibles..."
+    - |
+      {
+        emit_env REMOTE_REPORT_DIR "${REMOTE_REPORT_DIR}"
+        emit_env RESOLVED_WORK_DIR "${RESOLVED_WORK_DIR}"
+        emit_env APP_NAME "${RESOLVED_APP_NAME}"
+        emit_env TARGET_VERSION "${TARGET_VERSION}"
+        cat <<'EOF'
+      set -euo pipefail
+      python3 "${RESOLVED_WORK_DIR}/scripts/generate-rql-summary.py" \
+        --report-dir "${REMOTE_REPORT_DIR}" \
+        --project-name "${APP_NAME}" \
+        --version "${TARGET_VERSION}" \
+        --output-dir "${REMOTE_REPORT_DIR}"
+      EOF
+      } | ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
+    - mkdir -p reports
+    - scp -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST}:${REMOTE_REPORT_DIR}/rql-summary-report.* reports/
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - reports/rql-summary-report.html
+      - reports/rql-summary-report.md
+      - reports/rql-summary-report.json

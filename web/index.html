@@ -735,8 +735,10 @@
           <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="sonar" checked onchange="onModalStepsChange()"> Upload Sonar</label>
           <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="diff" checked onchange="onModalStepsChange()"> Diff Git</label>
           <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="ai_audit" checked onchange="onModalStepsChange()"> Audit IA</label>
+          <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="deps" checked onchange="onModalStepsChange()"> Dépendances</label>
           <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="sonar_report" checked onchange="onModalStepsChange()"> Extraction Sonar</label>
           <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="mantis" checked onchange="onModalStepsChange()"> Tickets GDA</label>
+          <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="summary" checked onchange="onModalStepsChange()"> Synthèse RQL</label>
         </div>
         <div class="help" id="mStepsHint" style="margin-top:6px;">Cochez uniquement les étapes souhaitées (ex: relancer juste l'extraction de vulnérabilités sans rebuilder).</div>
       </div>
@@ -1651,11 +1653,11 @@ function getSelectedModalSteps() {
 
 function applyStepPreset(preset) {
   const map = {
-    full: ["import", "build", "jacoco", "sonar", "diff", "ai_audit", "sonar_report", "mantis"],
-    sonar_only: ["sonar", "sonar_report", "mantis"],
+    full: ["import", "build", "jacoco", "sonar", "diff", "ai_audit", "deps", "sonar_report", "mantis", "summary"],
+    sonar_only: ["sonar", "sonar_report", "mantis", "summary"],
     upload_only: ["sonar"],
-    report_only: ["sonar_report"],
-    audit_only: ["diff", "ai_audit"],
+    report_only: ["sonar_report", "summary"],
+    audit_only: ["diff", "ai_audit", "deps", "summary"],
   };
   const wanted = new Set(map[preset] || map.full);
   document.querySelectorAll("#mStepsChecklist .m-step-cb").forEach(cb => {
@@ -1675,8 +1677,8 @@ function onModalStepsChange() {
   }
   const modeSel = document.getElementById("mPipelineMode");
   if (modeSel) {
-    if (steps.length === 8) modeSel.value = "full";
-    else if (!hasImport && !steps.includes("build") && !steps.includes("jacoco") && !steps.includes("diff") && !steps.includes("ai_audit")) modeSel.value = "sonar_only";
+    if (steps.length === 10) modeSel.value = "full";
+    else if (!hasImport && !steps.includes("build") && !steps.includes("jacoco") && !steps.includes("diff") && !steps.includes("ai_audit") && !steps.includes("deps")) modeSel.value = "sonar_only";
     else modeSel.value = "custom";
   }
   if (submitBtn) {
