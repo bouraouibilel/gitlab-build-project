@@ -17,6 +17,7 @@ import argparse
 import base64
 import fnmatch
 import hashlib
+import io
 import json
 import os
 import posixpath
@@ -1650,19 +1651,27 @@ def build_initial_pipeline_steps(
     sonar_servers: list[dict[str, Any]],
     selected_steps: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Construit la liste initiale des etapes Import ZE, Build, JaCoCo et Sonar (par instance)."""
+    """Construit la liste initiale des etapes du pipeline (Import ZE -> Tickets GDA)."""
     if selected_steps is not None:
         sel = {str(s).strip().lower() for s in selected_steps}
         skip_import = "import" not in sel
         skip_build = "build" not in sel
         skip_jacoco = "jacoco" not in sel
         skip_sonar = "sonar" not in sel
+        skip_diff = "diff" not in sel
+        skip_audit = "ai_audit" not in sel
+        skip_sonar_report = "sonar_report" not in sel
+        skip_mantis = "mantis" not in sel
     else:
         is_sonar_only = pipeline_mode == "sonar_only"
         skip_import = is_sonar_only
         skip_build = is_sonar_only
         skip_jacoco = is_sonar_only
         skip_sonar = False
+        skip_diff = is_sonar_only
+        skip_audit = is_sonar_only
+        skip_sonar_report = False
+        skip_mantis = False
 
     steps: list[dict[str, Any]] = [
         {
@@ -1705,6 +1714,42 @@ def build_initial_pipeline_steps(
                 "duration": None,
             }
         )
+    steps.extend(
+        [
+            {
+                "id": "diff",
+                "label": "Diff Git",
+                "kind": "diff",
+                "status": "skipped" if skip_diff else "pending",
+                "web_url": "",
+                "duration": None,
+            },
+            {
+                "id": "ai_audit",
+                "label": "Audit IA",
+                "kind": "ai_audit",
+                "status": "skipped" if skip_audit else "pending",
+                "web_url": "",
+                "duration": None,
+            },
+            {
+                "id": "sonar_report",
+                "label": "Extraction Sonar",
+                "kind": "sonar_report",
+                "status": "skipped" if skip_sonar_report else "pending",
+                "web_url": "",
+                "duration": None,
+            },
+            {
+                "id": "mantis",
+                "label": "Tickets GDA",
+                "kind": "mantis",
+                "status": "skipped" if skip_mantis else "pending",
+                "web_url": "",
+                "duration": None,
+            },
+        ]
+    )
     return steps
 
 
@@ -1887,6 +1932,8 @@ def fetch_gitlab_pipeline_status(
         build_step["status"] = _normalize_gitlab_status(build_job.get("status"))
         build_step["web_url"] = build_job.get("web_url") or ""
         build_step["duration"] = build_job.get("duration")
+    elif build_step and jobs_by_name:
+        build_step["status"] = "skipped"
 
     # 2. JaCoCo
     jacoco_step = next((st for st in steps if st.get("kind") == "jacoco"), None)
@@ -1895,6 +1942,8 @@ def fetch_gitlab_pipeline_status(
         jacoco_step["status"] = _normalize_gitlab_status(jacoco_job.get("status"))
         jacoco_step["web_url"] = jacoco_job.get("web_url") or ""
         jacoco_step["duration"] = jacoco_job.get("duration")
+    elif jacoco_step and jobs_by_name:
+        jacoco_step["status"] = "skipped"
 
     # 3. Sonar (pour chaque instance)
     sonar_steps = [st for st in steps if st.get("kind") == "sonar"]
@@ -1948,6 +1997,27 @@ def fetch_gitlab_pipeline_status(
                 st["web_url"] = sj_url
                 st["duration"] = sj_dur
 
+    # 4. Etapes post-Sonar (Diff Git, Audit IA, Extraction Sonar, Tickets GDA)
+    post_mapping = (
+        ("diff", ("diff_report_job", "diff_report")),
+        ("ai_audit", ("ai_diff_audit_job", "ai_diff_audit")),
+        ("sonar_report", ("sonar_vulnerabilities_job", "sonar_vulnerabilities_report")),
+        ("mantis", ("mantis_tickets_job", "mantis_tickets")),
+    )
+    for kind, names in post_mapping:
+        step_obj = next((st for st in steps if st.get("kind") == kind), None)
+        job_obj = find_job(names)
+        if step_obj and job_obj:
+            step_obj["status"] = _normalize_gitlab_status(job_obj.get("status"))
+            step_obj["web_url"] = job_obj.get("web_url") or ""
+            step_obj["duration"] = job_obj.get("duration")
+        elif step_obj and jobs_by_name:
+            step_obj["status"] = "skipped"
+
+    if unmatched_steps and not shared_sonar_job and jobs_by_name:
+        for st in unmatched_steps:
+            st["status"] = "skipped"
+
     pipe_status = _normalize_gitlab_status(pipe_data.get("status"))
     return {
         "available": True,
@@ -1959,6 +2029,103 @@ def fetch_gitlab_pipeline_status(
         "finished": pipe_status in PIPELINE_TERMINAL_STATUSES,
         "updated_at": utc_now_iso(),
     }
+
+
+def fetch_gitlab_pipeline_artifacts(
+    global_cfg: dict[str, Any],
+    project: dict[str, Any],
+    pipeline_id: int | str,
+    ci_project_path: str | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Liste les jobs du pipeline disposant d'artifacts telechargeables sur GitLab.
+    """
+    gitlab_url = (global_cfg.get("gitlab_url") or "").rstrip("/")
+    resolved_ci_path, _, _ = resolve_ci_project_target(global_cfg, project)
+    project_ref_id = (ci_project_path or resolved_ci_path or "").strip()
+    if not gitlab_url or not project_ref_id:
+        return []
+    encoded_project = urllib.parse.quote(project_ref_id, safe="")
+    jobs_url = f"{gitlab_url}/api/v4/projects/{encoded_project}/pipelines/{pipeline_id}/jobs?per_page=100"
+    jobs_data = _gitlab_api_get(global_cfg, jobs_url, expect_json=True)
+    if not isinstance(jobs_data, list):
+        return []
+
+    # Garder le dernier job par nom ayant un artifacts_file
+    latest_by_name: dict[str, dict[str, Any]] = {}
+    for j in sorted(jobs_data, key=lambda x: int(x.get("id") or 0)):
+        af = j.get("artifacts_file")
+        if af and af.get("filename"):
+            latest_by_name[str(j.get("name") or j.get("id"))] = {
+                "job_id": j.get("id"),
+                "name": str(j.get("name") or ""),
+                "stage": str(j.get("stage") or ""),
+                "status": _normalize_gitlab_status(j.get("status")),
+                "filename": af.get("filename"),
+                "size": af.get("size") or 0,
+                "web_url": j.get("web_url") or "",
+            }
+    return list(latest_by_name.values())
+
+
+def download_gitlab_job_artifact_zip(
+    global_cfg: dict[str, Any],
+    project: dict[str, Any],
+    job_id: int | str,
+    ci_project_path: str | None = None,
+) -> bytes:
+    gitlab_url = (global_cfg.get("gitlab_url") or "").rstrip("/")
+    api_token = (global_cfg.get("gitlab_api_token") or "").strip()
+    resolved_ci_path, _, _ = resolve_ci_project_target(global_cfg, project)
+    project_ref_id = (ci_project_path or resolved_ci_path or "").strip()
+    if not gitlab_url or not project_ref_id or not api_token:
+        raise RuntimeError("Configuration GitLab (URL, projet CI, token API) requise pour telecharger les artifacts.")
+    encoded_project = urllib.parse.quote(project_ref_id, safe="")
+    url = f"{gitlab_url}/api/v4/projects/{encoded_project}/jobs/{job_id}/artifacts"
+    insecure = bool(global_cfg.get("gitlab_insecure_tls", False))
+    ssl_ctx = ssl._create_unverified_context() if insecure else None
+    req = urllib.request.Request(url, headers={"PRIVATE-TOKEN": api_token})
+    with urllib.request.urlopen(req, timeout=60, context=ssl_ctx) as resp:
+        return resp.read()
+
+
+def download_gitlab_pipeline_artifacts_bundle(
+    global_cfg: dict[str, Any],
+    project: dict[str, Any],
+    pipeline_id: int | str,
+    ci_project_path: str | None = None,
+) -> tuple[bytes, int]:
+    """
+    Telecharge et fusionne tous les artifacts du pipeline (diff, audit IA, vulnerabilites, GDA)
+    dans une unique archive .zip organisee par nom de job.
+    Retourne (zip_bytes, nb_fichiers).
+    """
+    jobs = fetch_gitlab_pipeline_artifacts(global_cfg, project, pipeline_id, ci_project_path=ci_project_path)
+    if not jobs:
+        raise RuntimeError(f"Aucun artifact disponible pour le pipeline #{pipeline_id}.")
+
+    out_buf = io.BytesIO()
+    file_count = 0
+    with zipfile.ZipFile(out_buf, "w", compression=zipfile.ZIP_DEFLATED) as out_zf:
+        for job in jobs:
+            try:
+                raw_zip = download_gitlab_job_artifact_zip(
+                    global_cfg, project, job["job_id"], ci_project_path=ci_project_path
+                )
+            except Exception:
+                continue
+            prefix = re.sub(r"[^A-Za-z0-9_.\-]+", "_", job["name"] or f"job_{job['job_id']}")
+            with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as in_zf:
+                for info in in_zf.infolist():
+                    if info.is_dir():
+                        continue
+                    arc_name = f"{prefix}/{info.filename.lstrip('/')}"
+                    out_zf.writestr(arc_name, in_zf.read(info.filename))
+                    file_count += 1
+
+    if file_count == 0:
+        raise RuntimeError(f"Impossible de recuperer les artifacts du pipeline #{pipeline_id}.")
+    return out_buf.getvalue(), file_count
 
 
 def sync_single_project(

@@ -967,7 +967,8 @@ function renderPipelineSteps(p, st) {
         ? `<a href="${escapeHtml(st.last_pipeline_url)}" target="_blank">Pipeline #${escapeHtml(st.last_pipeline_id || "")}</a>`
         : `<span>Pipeline #${escapeHtml(st.last_pipeline_id || "")}</span>`}
       ${st.last_pipeline_status ? `<span class="help" style="margin:0;">(${escapeHtml(st.last_pipeline_status)})</span>` : ""}
-      <button type="button" class="pipeline-refresh-btn" title="Actualiser l'état Build / JaCoCo / Sonar depuis GitLab" onclick="refreshPipelineStatus('${escapeHtml(p.id)}')">↻</button>
+      <button type="button" class="pipeline-refresh-btn" title="Actualiser l'état des étapes depuis GitLab" onclick="refreshPipelineStatus('${escapeHtml(p.id)}')">↻</button>
+      <button type="button" class="pipeline-refresh-btn" title="Télécharger tous les artifacts (diff, audit IA, vulnérabilités, GDA)" onclick="downloadPipelineArtifacts('${escapeHtml(p.id)}')">⬇ Artifacts</button>
     </div>
   ` : "";
 
@@ -987,6 +988,37 @@ function renderPipelineSteps(p, st) {
     : "";
 
   return `${headHtml}<div class="pipeline-steps">${pillsHtml}</div>${pipeErr}`;
+}
+
+async function downloadPipelineArtifacts(id) {
+  showToast("Préparation de l'archive des artifacts...");
+  try {
+    const target = `${API_BASE}api/projects/${encodeURIComponent(id)}/artifacts/download`;
+    const res = await fetch(target, { method: "GET", credentials: "same-origin" });
+    if (!res.ok) {
+      let errMsg = `HTTP ${res.status}`;
+      try {
+        const j = await res.json();
+        if (j.error) errMsg = j.error;
+      } catch (_) {}
+      throw new Error(errMsg);
+    }
+    const blob = await res.blob();
+    const disp = res.headers.get("Content-Disposition") || "";
+    const match = disp.match(/filename="([^"]+)"/);
+    const filename = match ? match[1] : `${id}-artifacts.zip`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast(`Artifacts téléchargés : ${filename}`);
+  } catch (err) {
+    showToast("Erreur artifacts : " + err.message, true);
+  }
 }
 
 async function refreshPipelineStatus(projId) {
@@ -1146,6 +1178,15 @@ function renderZeProposalCell(p, vc) {
           Synchroniser &amp; Builder ${escapeHtml(verLabel)}${escapeHtml(srvHint)}
         </button>
       </div>
+    `;
+  }
+
+  const sonarServers = vc.sonar?.servers?.length ? vc.sonar.servers : (vc.sonar ? [vc.sonar] : []);
+  const allSonarErrored = sonarServers.length > 0 && sonarServers.every(s => Boolean(s.error));
+  if (allSonarErrored) {
+    return `
+      <div><span class="badge b-err">⚠ Vérification Sonar impossible</span></div>
+      <div class="help">Corrigez le token SonarQube (<strong>User Token</strong> avec droit <em>Browse</em>) pour comparer les versions.</div>
     `;
   }
 

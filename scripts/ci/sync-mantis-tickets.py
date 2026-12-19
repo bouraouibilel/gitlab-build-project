@@ -380,12 +380,38 @@ def main() -> int:
 
     min_rank = SEVERITY_RANK[args.min_severity]
     allowed_types = {t.strip().upper() for t in (args.types or "").split(",") if t.strip()}
+    by_type_counts: Dict[str, int] = {}
+    new_count = 0
+    for f in findings:
+        ft = str(f.get("type", "UNKNOWN")).upper()
+        by_type_counts[ft] = by_type_counts.get(ft, 0) + 1
+        if f.get("is_new"):
+            new_count += 1
+
+    print(
+        f"[INFO] Rapport charge : {len(findings)} anomalie(s) au total "
+        f"(types={by_type_counts}, is_new=true: {new_count})."
+    )
+    print(
+        f"[INFO] Filtres actifs : min_severity={args.min_severity}, "
+        f"types={','.join(sorted(allowed_types)) if allowed_types else 'TOUS'}, "
+        f"only_new={args.only_new}."
+    )
+
     eligible = [
         f for f in findings
         if SEVERITY_RANK.get(f.get("severity", "INFO"), 0) >= min_rank
         and (not allowed_types or str(f.get("type", "")).upper() in allowed_types)
         and (not args.only_new or bool(f.get("is_new", False)))
     ]
+    print(f"[INFO] Anomalies eligibles apres filtrage : {len(eligible)}.")
+    if args.only_new and new_count == 0 and findings:
+        print(
+            "[WARN] Aucune anomalie n'est marquee 'is_new=true' dans le rapport SonarQube "
+            "(periode 'New Code' absente ou vide). Passez MANTIS_ONLY_NEW_VULNERABILITIES='false' "
+            "pour generer des tickets sur toutes les vulnerabilites ouvertes.",
+            file=sys.stderr,
+        )
 
     if not args.dry_run and (not args.mantis_url or not args.mantis_token or not args.project_id):
         print(

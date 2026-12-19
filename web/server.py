@@ -897,6 +897,67 @@ class AppHandler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "dumps": [], "items": []})
             return
 
+        if path.startswith("/api/projects/") and path.endswith("/artifacts/download"):
+            proj_id = urllib.parse.unquote(path[len("/api/projects/") : -len("/artifacts/download")])
+            qs = urllib.parse.parse_qs(parsed.query)
+            job_id = (qs.get("job_id", [""])[0] or "").strip()
+            with CONFIG_LOCK:
+                cfg = sp.load_config(CONFIG_PATH)
+                project = next((p for p in cfg["projects"] if p.get("id") == proj_id), None)
+            if not project:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "Projet introuvable"})
+                return
+            with STATE_LOCK:
+                state = sp.load_state(STATE_PATH)
+                proj_state = state.get("projects", {}).get(proj_id, {})
+            pid = proj_state.get("last_pipeline_id")
+            ci_proj = proj_state.get("last_pipeline_ci_project") or None
+            if not pid:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "Aucun pipeline enregistré pour ce projet."})
+                return
+            try:
+                if job_id:
+                    zip_bytes = sp.download_gitlab_job_artifact_zip(cfg["global"], project, job_id, ci_project_path=ci_proj)
+                    filename = f"{slugify_id(project.get('name', proj_id))}-job-{job_id}-artifacts.zip"
+                else:
+                    zip_bytes, _ = sp.download_gitlab_pipeline_artifacts_bundle(
+                        cfg["global"], project, pid, ci_project_path=ci_proj
+                    )
+                    filename = f"{slugify_id(project.get('name', proj_id))}-pipeline-{pid}-artifacts.zip"
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+                self.send_header("Content-Length", str(len(zip_bytes)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(zip_bytes)
+            except Exception as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if path.startswith("/api/projects/") and path.endswith("/artifacts"):
+            proj_id = urllib.parse.unquote(path[len("/api/projects/") : -len("/artifacts")])
+            with CONFIG_LOCK:
+                cfg = sp.load_config(CONFIG_PATH)
+                project = next((p for p in cfg["projects"] if p.get("id") == proj_id), None)
+            if not project:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "Projet introuvable"})
+                return
+            with STATE_LOCK:
+                state = sp.load_state(STATE_PATH)
+                proj_state = state.get("projects", {}).get(proj_id, {})
+            pid = proj_state.get("last_pipeline_id")
+            ci_proj = proj_state.get("last_pipeline_ci_project") or None
+            if not pid:
+                self.send_json(HTTPStatus.OK, {"pipeline_id": None, "artifacts": []})
+                return
+            try:
+                items = sp.fetch_gitlab_pipeline_artifacts(cfg["global"], project, pid, ci_project_path=ci_proj)
+                self.send_json(HTTPStatus.OK, {"pipeline_id": pid, "artifacts": items})
+            except Exception as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
         if path.startswith("/api/projects/") and path.endswith("/pipeline-status"):
             proj_id = urllib.parse.unquote(path[len("/api/projects/") : -len("/pipeline-status")])
             try:
