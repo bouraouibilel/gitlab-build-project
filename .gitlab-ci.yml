@@ -77,9 +77,21 @@ variables:
   MANTIS_CATEGORY:
     value: "General"
     description: "Catégorie cible dans GDA (MantisBT)"
+  MANTIS_GROUP_BY_RULE:
+    value: "true"
+    description: "Regrouper les occurrences par règle SonarQube dans un même ticket ('true'/'false')"
   SONAR_INCLUDE_HOTSPOTS:
-    value: "false"
+    value: "true"
     description: "Inclure les Security Hotspots dans le rapport Sonar ('true'/'false')"
+  SONAR_TYPES:
+    value: "VULNERABILITY,BUG,CODE_SMELL"
+    description: "Types d'issues SonarQube exportes dans le rapport"
+  SONAR_COVERAGE_THRESHOLD:
+    value: "80"
+    description: "Seuil de Quality Gate pour la couverture de code (%)"
+  MANTIS_ONLY_NEW_VULNERABILITIES:
+    value: "true"
+    description: "Creer les tickets GDA uniquement pour les nouvelles vulnerabilites ('true'/'false')"
   KEEP_RECENT_REPORTS:
     value: "10"
     description: "Nombre de dossiers de rapports conservés par application sur le serveur de build"
@@ -419,13 +431,20 @@ sonar_vulnerabilities_job:
           emit_env RESOLVED_WORK_DIR "${RESOLVED_WORK_DIR}"
           emit_env REMOTE_REPORT_DIR "${REMOTE_REPORT_DIR}"
           emit_env TARGET_SONAR_ID "${t_id}"
+          emit_env POM_SUBDIR "${POM_SUBDIR}"
+          emit_env SONAR_TYPES "${SONAR_TYPES:-VULNERABILITY,BUG,CODE_SMELL}"
+          emit_env SONAR_COVERAGE_THRESHOLD "${SONAR_COVERAGE_THRESHOLD:-80}"
           emit_env SONAR_INCLUDE_HOTSPOTS "${SONAR_INCLUDE_HOTSPOTS}"
           emit_env PRIMARY_COPIED "${PRIMARY_COPIED}"
           cat <<'EOF'
       set -euo pipefail
       RESOLVED_KEY="${SONAR_PROJECT_KEY}"
-      if [ -z "${RESOLVED_KEY}" ] && [ -f "${REMOTE_GIT_DIR}/pom.xml" ]; then
-        RESOLVED_KEY="$(python3 -c "import sys,xml.etree.ElementTree as ET; r=ET.parse(sys.argv[1]).getroot(); t=lambda e,n: next(((c.text or '').strip() for c in e if c.tag.split('}')[-1]==n),''); g=t(r,'groupId') or next((t(c,'groupId') for c in r if c.tag.split('}')[-1]=='parent'),''); a=t(r,'artifactId'); print(f'{g}:{a}' if g and a else '')" "${REMOTE_GIT_DIR}/pom.xml")"
+      POM_PATH="${REMOTE_GIT_DIR}${POM_SUBDIR:+/${POM_SUBDIR}}/pom.xml"
+      if [ -z "${RESOLVED_KEY}" ] && [ ! -f "${POM_PATH}" ]; then
+        POM_PATH="${REMOTE_GIT_DIR}/pom.xml"
+      fi
+      if [ -z "${RESOLVED_KEY}" ] && [ -f "${POM_PATH}" ]; then
+        RESOLVED_KEY="$(python3 -c "import sys,xml.etree.ElementTree as ET; r=ET.parse(sys.argv[1]).getroot(); t=lambda e,n: next(((c.text or '').strip() for c in e if c.tag.split('}')[-1]==n),''); g=t(r,'groupId') or next((t(c,'groupId') for c in r if c.tag.split('}')[-1]=='parent'),''); a=t(r,'artifactId'); print(f'{g}:{a}' if g and a else '')" "${POM_PATH}")"
       fi
       export SONAR_PROJECT_KEY="${RESOLVED_KEY:-${CI_PROJECT_PATH_SLUG}}"
       HOTSPOTS_FLAG=""
@@ -434,7 +453,7 @@ sonar_vulnerabilities_job:
       fi
       SUB_DIR="${REMOTE_REPORT_DIR}/sonar-${TARGET_SONAR_ID}"
       mkdir -p "${SUB_DIR}"
-      python3 "${RESOLVED_WORK_DIR}/scripts/sonar-vulnerabilities-report.py" --wait-ce --insecure ${HOTSPOTS_FLAG} --output-dir "${SUB_DIR}"
+      python3 "${RESOLVED_WORK_DIR}/scripts/sonar-vulnerabilities-report.py" --wait-ce --insecure --types "${SONAR_TYPES}" --coverage-threshold "${SONAR_COVERAGE_THRESHOLD}" ${HOTSPOTS_FLAG} --output-dir "${SUB_DIR}"
       if [ "${PRIMARY_COPIED}" = "false" ]; then
         cp "${SUB_DIR}"/sonar-vulnerabilities.* "${REMOTE_REPORT_DIR}/"
       fi
@@ -469,6 +488,10 @@ mantis_tickets_job:
         emit_env MANTIS_CATEGORY "${MANTIS_CATEGORY}"
         emit_env MANTIS_MIN_SEVERITY "${MANTIS_MIN_SEVERITY}"
         emit_env MANTIS_DRY_RUN "${MANTIS_DRY_RUN}"
+        emit_env MANTIS_GROUP_BY_RULE "${MANTIS_GROUP_BY_RULE:-true}"
+        emit_env MANTIS_ONLY_NEW_VULNERABILITIES "${MANTIS_ONLY_NEW_VULNERABILITIES:-true}"
+        emit_env APP_NAME "${RESOLVED_APP_NAME}"
+        emit_env BUILD_VERSION "${TARGET_VERSION}"
         emit_env CI_PIPELINE_URL "${CI_PIPELINE_URL:-}"
         emit_env CI_COMMIT_SHA "${CI_COMMIT_SHA:-}"
         emit_env CI_COMMIT_REF_NAME "${TARGET_VERSION}"
@@ -481,9 +504,13 @@ mantis_tickets_job:
       if [ "${MANTIS_DRY_RUN}" = "true" ]; then
         DRY_RUN_FLAG="--dry-run"
       fi
+      NEW_ONLY_FLAG=""
+      if [ "${MANTIS_ONLY_NEW_VULNERABILITIES:-true}" = "true" ]; then
+        NEW_ONLY_FLAG="--only-new --types VULNERABILITY"
+      fi
       python3 "${RESOLVED_WORK_DIR}/scripts/sync-mantis-tickets.py" \
         --report "${REMOTE_REPORT_DIR}/sonar-vulnerabilities.json" \
-        ${DRY_RUN_FLAG} \
+        ${DRY_RUN_FLAG} ${NEW_ONLY_FLAG} \
         --output "${REMOTE_REPORT_DIR}/mantis-sync-summary.json"
       if [[ "${KEEP_RECENT_REPORTS}" =~ ^[0-9]+$ ]] && [ "${KEEP_RECENT_REPORTS}" -gt 0 ]; then
         ls -1dt "${RESOLVED_WORK_DIR}/reports/"* 2>/dev/null | tail -n +"$((KEEP_RECENT_REPORTS + 1))" | xargs -r rm -rf || true
