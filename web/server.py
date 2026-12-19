@@ -283,6 +283,7 @@ def run_single_sync_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
                 ze_env_path=ZE_ENV_PATH,
                 progress_cb=lambda step, pct, detail: set_project_progress(proj_id, "sync", step, pct, detail, pct < 100),
                 sonar_project_date=(body.get("sonar_project_date") or "").strip() or None,
+                steps=body.get("steps") if isinstance(body.get("steps"), list) else None,
             )
             sp.save_state(state, STATE_PATH)
         set_project_progress(proj_id, "sync", "Terminé", 100, f"Statut : {res.get('status')}", False)
@@ -310,34 +311,41 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
     sonar_key_override = (body.get("sonar_project_key") or "").strip() or None
     sonar_project_date = (body.get("sonar_project_date") or "").strip() or None
     sonar_server_ids_override = body.get("sonar_server_ids")
+    selected_steps = body.get("steps") if isinstance(body.get("steps"), list) else None
     pipeline_mode = (body.get("pipeline_mode") or "full").strip()
-    if pipeline_mode not in ("full", "sonar_only"):
+    if pipeline_mode not in ("full", "sonar_only", "custom"):
         pipeline_mode = "full"
 
-    # Garde-fou : filtrer les serveurs Sonar ayant deja cette version, ou bloquer si tous l'ont deja
-    target_ver_check = version_override or ref_override or ""
-    if not target_ver_check and ze_dump:
-        target_ver_check = sp.extract_version_from_ze_path(ze_dump)
-    guard = sp.check_version_already_in_sonar(
-        cfg["global"],
-        project,
-        target_version=target_ver_check,
-        dump_path=ze_dump or "",
-        sonar_key_override=sonar_key_override,
-        sonar_version_override=sonar_version_override,
-        sonar_server_ids_override=sonar_server_ids_override,
+    wants_sonar_upload = (selected_steps is None) or ("sonar" in {str(s).strip().lower() for s in selected_steps})
+    wants_import_step = (selected_steps is None and pipeline_mode != "sonar_only") or (
+        selected_steps is not None and "import" in {str(s).strip().lower() for s in selected_steps}
     )
-    if guard["already_analyzed"]:
-        srv_names = ", ".join(guard["scanned_servers"])
-        raise RuntimeError(
-            f"Version {guard['version'] or target_ver_check} deja analysee dans SonarQube "
-            f"({srv_names}, cle {guard['project_key']}) — relance bloquee."
-        )
-    if guard["scanned_server_ids"] and guard["missing_server_ids"]:
-        sonar_server_ids_override = guard["missing_server_ids"]
-        sonar_version_override = None
 
-    if push_ze and ze_dump and pipeline_mode != "sonar_only":
+    # Garde-fou : uniquement si l'etape 'sonar' est demandee, filtrer les serveurs ayant deja cette version
+    if wants_sonar_upload:
+        target_ver_check = version_override or ref_override or ""
+        if not target_ver_check and ze_dump:
+            target_ver_check = sp.extract_version_from_ze_path(ze_dump)
+        guard = sp.check_version_already_in_sonar(
+            cfg["global"],
+            project,
+            target_version=target_ver_check,
+            dump_path=ze_dump or "",
+            sonar_key_override=sonar_key_override,
+            sonar_version_override=sonar_version_override,
+            sonar_server_ids_override=sonar_server_ids_override,
+        )
+        if guard["already_analyzed"]:
+            srv_names = ", ".join(guard["scanned_servers"])
+            raise RuntimeError(
+                f"Version {guard['version'] or target_ver_check} deja analysee dans SonarQube "
+                f"({srv_names}, cle {guard['project_key']}) — relance bloquee."
+            )
+        if guard["scanned_server_ids"] and guard["missing_server_ids"]:
+            sonar_server_ids_override = guard["missing_server_ids"]
+            sonar_version_override = None
+
+    if push_ze and ze_dump and wants_import_step:
         if not SYNC_LOCK.acquire(blocking=False):
             raise RuntimeError("Une synchronisation est deja en cours.")
         try:
@@ -361,6 +369,7 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
                     ze_env_path=ZE_ENV_PATH,
                     progress_cb=lambda step, pct, detail: set_project_progress(proj_id, "build", step, pct, detail, pct < 100),
                     sonar_project_date=sonar_project_date,
+                    steps=selected_steps,
                 )
                 sp.save_state(state, STATE_PATH)
             set_project_progress(proj_id, "build", "Terminé", 100, f"Statut : {res.get('status')}", False)
@@ -399,8 +408,9 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
                 sonar_key_override=sonar_key_override,
                 sonar_server_ids_override=sonar_server_ids_override,
                 pipeline_mode=pipeline_mode,
-                ze_dump_path=ze_dump if (push_ze and pipeline_mode != "sonar_only") else None,
+                ze_dump_path=ze_dump if (push_ze and wants_import_step) else None,
                 sonar_project_date=sonar_project_date,
+                steps=selected_steps,
             )
             resolved_servers = sp.resolve_project_sonar_servers(
                 cfg["global"],
@@ -418,7 +428,9 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
                 {"id": s["id"], "name": s.get("name") or s["id"], "url": s.get("url", "")}
                 for s in resolved_servers
             ]
-            proj_state["last_pipeline_steps"] = sp.build_initial_pipeline_steps(pipeline_mode, resolved_servers)
+            proj_state["last_pipeline_steps"] = sp.build_initial_pipeline_steps(
+                pipeline_mode, resolved_servers, selected_steps=selected_steps
+            )
             proj_state["last_pipeline_error"] = ""
             proj_state["last_status"] = "SONAR_ONLY_TRIGGERED" if pipeline_mode == "sonar_only" else "CI_TRIGGERED"
             proj_state["last_error"] = ""
@@ -1249,32 +1261,35 @@ class AppHandler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.OK, _run_batch())
                 return
 
-            # Verification synchrone avant de lancer en arriere-plan pour bloquer immediatement un doublon Sonar
-            ze_dump_chk = (body.get("ze_dump") or "").strip()
-            ver_chk = (body.get("build_version") or body.get("ref") or "").strip()
-            guard_chk = sp.check_version_already_in_sonar(
-                cfg_chk["global"],
-                proj_chk,
-                target_version=ver_chk,
-                dump_path=ze_dump_chk,
-                sonar_key_override=(body.get("sonar_project_key") or "").strip() or None,
-                sonar_version_override=(body.get("sonar_version") or "").strip() or None,
-                sonar_server_ids_override=body.get("sonar_server_ids"),
-            )
-            if guard_chk["already_analyzed"]:
-                srv_names = ", ".join(guard_chk["scanned_servers"])
-                self.send_json(
-                    HTTPStatus.CONFLICT,
-                    {
-                        "error": (
-                            f"Version {guard_chk['version'] or ver_chk} déjà analysée dans SonarQube "
-                            f"({srv_names}, clé {guard_chk['project_key']}) — relance bloquée."
-                        )
-                    },
+            # Verification synchrone avant de lancer en arriere-plan (uniquement si l'etape 'sonar' est selectionnee)
+            raw_steps_chk = body.get("steps") if isinstance(body.get("steps"), list) else None
+            wants_sonar_chk = (raw_steps_chk is None) or ("sonar" in {str(s).strip().lower() for s in raw_steps_chk})
+            if wants_sonar_chk:
+                ze_dump_chk = (body.get("ze_dump") or "").strip()
+                ver_chk = (body.get("build_version") or body.get("ref") or "").strip()
+                guard_chk = sp.check_version_already_in_sonar(
+                    cfg_chk["global"],
+                    proj_chk,
+                    target_version=ver_chk,
+                    dump_path=ze_dump_chk,
+                    sonar_key_override=(body.get("sonar_project_key") or "").strip() or None,
+                    sonar_version_override=(body.get("sonar_version") or "").strip() or None,
+                    sonar_server_ids_override=body.get("sonar_server_ids"),
                 )
-                return
-            if guard_chk["scanned_server_ids"] and guard_chk["missing_server_ids"]:
-                body = {**body, "sonar_server_ids": guard_chk["missing_server_ids"], "sonar_version": ""}
+                if guard_chk["already_analyzed"]:
+                    srv_names = ", ".join(guard_chk["scanned_servers"])
+                    self.send_json(
+                        HTTPStatus.CONFLICT,
+                        {
+                            "error": (
+                                f"Version {guard_chk['version'] or ver_chk} déjà analysée dans SonarQube "
+                                f"({srv_names}, clé {guard_chk['project_key']}) — relance bloquée."
+                            )
+                        },
+                    )
+                    return
+                if guard_chk["scanned_server_ids"] and guard_chk["missing_server_ids"]:
+                    body = {**body, "sonar_server_ids": guard_chk["missing_server_ids"], "sonar_version": ""}
             if run_async:
                 set_project_progress(proj_id, "build", "Démarrage", 5, "Lancement du build...", True)
                 threading.Thread(target=lambda: _safe_bg(lambda: run_trigger_ci_job(proj_id, body)), daemon=True).start()

@@ -37,7 +37,8 @@ if [ -z "$APP_NAME" ]; then
 fi
 
 projectName="${SONAR_PROJECT_NAME:-$APP_NAME}"
-PROJET_BASE_PATH="${BUILD_WORK_DIR:-/opt/gitdata/${APP_NAME}}"
+BUILD_WORK_ROOT="${BUILD_WORK_ROOT:-/opt/gitdata/tma-synch}"
+PROJET_BASE_PATH="${BUILD_WORK_DIR:-${BUILD_WORK_ROOT}/${APP_NAME}}"
 PROJET_DIR="${APP_NAME}-${TAG_VERSION}"
 PROJET_GIT_PATH="${PROJET_BASE_PATH}/${PROJET_DIR}"
 JAVA_TMP_DIR="${JAVA_TMP_DIR:-/opt/gitdata/java_tmp}"
@@ -198,26 +199,14 @@ set_profile_args() {
 
 handle_failure() {
     local log_file="$1"
-    log_step() {
-    printf '[%s] [BUILD] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
-}
-
-echo "----------------------------------------------------"
+    echo "----------------------------------------------------"
     echo "ERREUR : L'etape '$ACTION' a echoue pour $APP_NAME ($TAG_VERSION) !"
     if [ -n "$log_file" ] && [ -f "$log_file" ]; then
         echo "Dernieres lignes du fichier de log ($log_file) :"
-        log_step() {
-    printf '[%s] [BUILD] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
-}
-
-echo "----------------------------------------------------"
+        echo "----------------------------------------------------"
         tail -n 30 "$log_file"
     fi
-    log_step() {
-    printf '[%s] [BUILD] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
-}
-
-echo "----------------------------------------------------"
+    echo "----------------------------------------------------"
     exit 1
 }
 
@@ -235,12 +224,22 @@ case "$ACTION" in
     cleanup_old_builds
     rm -rf "$PROJET_DIR"
 
-    log_step "[2/4] Clonage du depot Git : $GIT_REPO_URL ..."
-    git clone "$GIT_REPO_URL" "$PROJET_DIR" || handle_failure ""
-
-    cd "$PROJET_DIR"
-    log_step "[3/4] Checkout de la ref/tag $TAG_VERSION..."
-    git checkout -f "$TAG_VERSION" || handle_failure ""
+    log_step "[2/4] Clonage du depot Git sur la version cible '$TAG_VERSION' : $GIT_REPO_URL -> $PROJET_BASE_PATH/$PROJET_DIR ..."
+    if git clone --branch "$TAG_VERSION" --single-branch "$GIT_REPO_URL" "$PROJET_DIR" 2>/dev/null; then
+        cd "$PROJET_DIR"
+        log_step "[3/4] Clone direct sur la ref/tag '$TAG_VERSION' reussi ($(git rev-parse --short HEAD))."
+    elif git clone --branch "v${TAG_VERSION}" --single-branch "$GIT_REPO_URL" "$PROJET_DIR" 2>/dev/null; then
+        cd "$PROJET_DIR"
+        log_step "[3/4] Clone direct sur le tag 'v${TAG_VERSION}' reussi ($(git rev-parse --short HEAD))."
+    else
+        log_step "[2/4] Clone direct non applicable, clonage complet puis checkout de '$TAG_VERSION'..."
+        git clone "$GIT_REPO_URL" "$PROJET_DIR" || handle_failure ""
+        cd "$PROJET_DIR"
+        log_step "[3/4] Checkout de la ref/tag $TAG_VERSION..."
+        git checkout -f "$TAG_VERSION" || git checkout -f "v${TAG_VERSION}" || handle_failure ""
+    fi
+    CURRENT_DESC="$(git describe --tags --exact-match 2>/dev/null || git rev-parse --short HEAD)"
+    log_step "Version checkoutee active : ${CURRENT_DESC} (dossier : ${PROJET_BASE_PATH}/${PROJET_DIR})"
 
     load_app_env
     set_profile_args

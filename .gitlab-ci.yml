@@ -53,6 +53,27 @@ variables:
   SONAR_PROJECT_DATE:
     value: ""
     description: "Date d'analyse Sonar forcée (YYYY-MM-DD, laisser vide pour utiliser la date du tag/commit Git)"
+  RUN_IMPORT:
+    value: "true"
+    description: "Executer l'etape Import ZE -> GitLab ('true'/'false')"
+  RUN_BUILD:
+    value: "true"
+    description: "Executer l'etape Build Maven ('true'/'false')"
+  RUN_JACOCO:
+    value: "true"
+    description: "Executer l'etape Tests & JaCoCo ('true'/'false')"
+  RUN_SONAR:
+    value: "true"
+    description: "Executer l'etape Analyse / Upload SonarQube ('true'/'false')"
+  RUN_DIFF:
+    value: "true"
+    description: "Executer l'etape Rapport de diff Git ('true'/'false')"
+  RUN_SONAR_REPORT:
+    value: "true"
+    description: "Executer l'etape Extraction mesures & vulnerabilites Sonar ('true'/'false')"
+  RUN_MANTIS:
+    value: "true"
+    description: "Executer l'etape Synchronisation tickets GDA / MantisBT ('true'/'false')"
   MAVEN_PROFILES:
     value: ""
     description: "Profils Maven optionnels séparés par des virgules (ex: profil1,profil2)"
@@ -95,6 +116,9 @@ variables:
   KEEP_RECENT_REPORTS:
     value: "10"
     description: "Nombre de dossiers de rapports conservés par application sur le serveur de build"
+  BUILD_WORK_ROOT:
+    value: "/opt/gitdata/tma-synch"
+    description: "Repertoire racine par defaut pour les checkouts et builds (sous-dossier par application)"
   BUILD_SCRIPT_PATH: "app-build/build.sh"
   CI_SCRIPTS_DIR: "scripts/ci"
 
@@ -121,7 +145,8 @@ variables:
       fi
     - if [ -f ~/.ssh/config ]; then chmod 600 ~/.ssh/config; fi
     - export RESOLVED_APP_NAME="${APP_NAME:-$CI_PROJECT_NAME}"
-    - export RESOLVED_WORK_DIR="${BUILD_WORK_DIR:-/opt/gitdata/${RESOLVED_APP_NAME}}"
+    - export RESOLVED_WORK_ROOT="${BUILD_WORK_ROOT:-/opt/gitdata/tma-synch}"
+    - export RESOLVED_WORK_DIR="${BUILD_WORK_DIR:-${RESOLVED_WORK_ROOT}/${RESOLVED_APP_NAME}}"
     - export RESOLVED_GIT_HOST="${GIT_SSH_HOST:-$CI_SERVER_HOST}"
     - export RESOLVED_GIT_URL="${GIT_REPO_URL:-git@${RESOLVED_GIT_HOST}:${CI_PROJECT_PATH}.git}"
     - export TARGET_VERSION="${CI_COMMIT_TAG:-${BUILD_VERSION:-$CI_COMMIT_REF_NAME}}"
@@ -171,6 +196,8 @@ import_dump_job:
   stage: import
   <<: *ssh_setup
   rules:
+    - if: '$RUN_IMPORT == "false"'
+      when: never
     - if: '$PIPELINE_MODE == "sonar_only"'
       when: never
     - if: '$ZE_DUMP_PATH == "" || $ZE_DUMP_PATH == null'
@@ -237,6 +264,8 @@ build_job:
   stage: build
   <<: *ssh_setup
   rules:
+    - if: '$RUN_BUILD == "false"'
+      when: never
     - if: '$PIPELINE_MODE == "sonar_only"'
       when: never
     - when: on_success
@@ -269,6 +298,8 @@ jacoco_job:
   stage: test
   <<: *ssh_setup
   rules:
+    - if: '$RUN_JACOCO == "false"'
+      when: never
     - if: '$PIPELINE_MODE == "sonar_only"'
       when: never
     - when: on_success
@@ -295,6 +326,10 @@ jacoco_job:
 sonar_job:
   stage: quality
   <<: *ssh_setup
+  rules:
+    - if: '$RUN_SONAR == "false"'
+      when: never
+    - when: on_success
   script:
     - step_log "SONAR 1/2 — Déploiement de build.sh vers ${SSH_HOST}:${RESOLVED_WORK_DIR}"
     - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}"
@@ -359,6 +394,8 @@ diff_report_job:
   stage: reports
   <<: *ssh_setup
   rules:
+    - if: '$RUN_DIFF == "false"'
+      when: never
     - if: '$PIPELINE_MODE == "sonar_only"'
       when: never
     - when: on_success
@@ -378,6 +415,10 @@ diff_report_job:
         emit_env REMOTE_REPORT_DIR "${REMOTE_REPORT_DIR}"
         cat <<'EOF'
       set -euo pipefail
+      if [ ! -d "${REMOTE_GIT_DIR}" ]; then
+        echo "Erreur : dossier de build introuvable pour la version ${TARGET_VERSION} (${REMOTE_GIT_DIR}). Executez d'abord l'etape Build." >&2
+        exit 1
+      fi
       cd "${REMOTE_GIT_DIR}"
       BASE_ARG=""
       if [ -n "${PREVIOUS_VERSION}" ]; then
@@ -402,6 +443,10 @@ diff_report_job:
 sonar_vulnerabilities_job:
   stage: reports
   <<: *ssh_setup
+  rules:
+    - if: '$RUN_SONAR_REPORT == "false"'
+      when: never
+    - when: on_success
   script:
     - REMOTE_GIT_DIR="${RESOLVED_WORK_DIR}/${RESOLVED_APP_NAME}-${TARGET_VERSION}"
     - REMOTE_REPORT_DIR="${RESOLVED_WORK_DIR}/reports/${CI_PIPELINE_ID}"
@@ -446,6 +491,9 @@ sonar_vulnerabilities_job:
       if [ -z "${RESOLVED_KEY}" ] && [ -f "${POM_PATH}" ]; then
         RESOLVED_KEY="$(python3 -c "import sys,xml.etree.ElementTree as ET; r=ET.parse(sys.argv[1]).getroot(); t=lambda e,n: next(((c.text or '').strip() for c in e if c.tag.split('}')[-1]==n),''); g=t(r,'groupId') or next((t(c,'groupId') for c in r if c.tag.split('}')[-1]=='parent'),''); a=t(r,'artifactId'); print(f'{g}:{a}' if g and a else '')" "${POM_PATH}")"
       fi
+      if [ -z "${RESOLVED_KEY}" ] && [ ! -d "${REMOTE_GIT_DIR}" ]; then
+        echo "Info : dossier de build ${REMOTE_GIT_DIR} absent (version ${TARGET_VERSION}) — utilisation de CI_PROJECT_PATH_SLUG si SONAR_PROJECT_KEY est vide."
+      fi
       export SONAR_PROJECT_KEY="${RESOLVED_KEY:-${CI_PROJECT_PATH_SLUG}}"
       HOTSPOTS_FLAG=""
       if [ "${SONAR_INCLUDE_HOTSPOTS}" = "true" ]; then
@@ -475,6 +523,10 @@ sonar_vulnerabilities_job:
 mantis_tickets_job:
   stage: mantis
   <<: *ssh_setup
+  rules:
+    - if: '$RUN_MANTIS == "false"'
+      when: never
+    - when: on_success
   script:
     - REMOTE_REPORT_DIR="${RESOLVED_WORK_DIR}/reports/${CI_PIPELINE_ID}"
     - ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} "mkdir -p ${RESOLVED_WORK_DIR}/scripts ${REMOTE_REPORT_DIR}"
@@ -508,8 +560,19 @@ mantis_tickets_job:
       if [ "${MANTIS_ONLY_NEW_VULNERABILITIES:-true}" = "true" ]; then
         NEW_ONLY_FLAG="--only-new --types VULNERABILITY"
       fi
+      REPORT_JSON="${REMOTE_REPORT_DIR}/sonar-vulnerabilities.json"
+      if [ ! -f "${REPORT_JSON}" ]; then
+        LATEST_REP="$(ls -1t "${RESOLVED_WORK_DIR}/reports/"*/sonar-vulnerabilities.json 2>/dev/null | head -n 1 || true)"
+        if [ -n "${LATEST_REP}" ] && [ -f "${LATEST_REP}" ]; then
+          echo "Info : utilisation du dernier rapport Sonar existant : ${LATEST_REP}"
+          REPORT_JSON="${LATEST_REP}"
+        else
+          echo "Erreur : aucun rapport sonar-vulnerabilities.json trouve dans ${RESOLVED_WORK_DIR}/reports/. Executez d'abord l'etape Extraction Sonar." >&2
+          exit 1
+        fi
+      fi
       python3 "${RESOLVED_WORK_DIR}/scripts/sync-mantis-tickets.py" \
-        --report "${REMOTE_REPORT_DIR}/sonar-vulnerabilities.json" \
+        --report "${REPORT_JSON}" \
         ${DRY_RUN_FLAG} ${NEW_ONLY_FLAG} \
         --output "${REMOTE_REPORT_DIR}/mantis-sync-summary.json"
       if [[ "${KEEP_RECENT_REPORTS}" =~ ^[0-9]+$ ]] && [ "${KEEP_RECENT_REPORTS}" -gt 0 ]; then

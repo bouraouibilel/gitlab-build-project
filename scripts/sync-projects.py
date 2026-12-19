@@ -117,6 +117,7 @@ def default_config() -> dict[str, Any]:
             "ssh_key_path": "",
             "remote_incoming_dir": "/opt/gitdata/tma-import/incoming",
             "remote_import_script": "/opt/gitdata/tma-import/import-tma-zip.sh",
+            "build_work_root": "/opt/gitdata/tma-synch",
             "gitlab_url": "",
             "gitlab_api_token": "",
             "gitlab_ssh_base": "",
@@ -200,6 +201,19 @@ def compare_versions(v1: str, v2: str) -> int:
     if v1 < v2:
         return -1
     return 0
+
+
+def extract_date_from_ze_path(ze_path: str) -> str:
+    """
+    Extrait une date YYYY-MM-DD depuis un chemin ZE contenant YYYYMMDD (ex: 20261210_APP_20272.0.0_dump.zip).
+    """
+    norm = (ze_path or "").replace("\\", "/")
+    parts = [p for p in norm.split("/") if p]
+    for seg in reversed(parts):
+        m = re.search(r"(?<!\d)(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)", seg)
+        if m:
+            return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+    return ""
 
 
 def extract_version_from_ze_path(ze_path: str) -> str:
@@ -1434,6 +1448,8 @@ def sync_config_to_gitlab_ci(
         vars_to_sync.append(("SSH_USER", str(global_cfg["remote_user"]).strip(), False))
     if (global_cfg.get("remote_host") or "").strip():
         vars_to_sync.append(("SSH_HOST", str(global_cfg["remote_host"]).strip(), False))
+    if (global_cfg.get("build_work_root") or "").strip():
+        vars_to_sync.append(("BUILD_WORK_ROOT", str(global_cfg["build_work_root"]).strip().rstrip("/"), False))
 
     synced: list[str] = []
     errors: list[str] = []
@@ -1504,6 +1520,7 @@ def trigger_gitlab_pipeline(
     pipeline_mode: str = "full",
     ze_dump_path: str | None = None,
     sonar_project_date: str | None = None,
+    steps: list[str] | None = None,
 ) -> dict[str, Any]:
     gitlab_url = (global_cfg.get("gitlab_url") or "").rstrip("/")
     ci_project_path, is_central, central_ref = resolve_ci_project_target(global_cfg, project)
@@ -1528,13 +1545,28 @@ def trigger_gitlab_pipeline(
     )
     primary_sonar_id = servers[0]["id"] if servers else str(sonar_version_override or project.get("sonar_version") or "995")
 
+    all_step_flags = (
+        ("import", "RUN_IMPORT"),
+        ("build", "RUN_BUILD"),
+        ("jacoco", "RUN_JACOCO"),
+        ("sonar", "RUN_SONAR"),
+        ("diff", "RUN_DIFF"),
+        ("sonar_report", "RUN_SONAR_REPORT"),
+        ("mantis", "RUN_MANTIS"),
+    )
+    selected_set = {str(s).strip().lower() for s in steps} if steps is not None else None
+    effective_mode = "custom" if selected_set is not None else ("sonar_only" if pipeline_mode == "sonar_only" else "full")
+
     ci_vars: dict[str, str] = {
         "APP_NAME": project.get("name", ""),
         "BUILD_VERSION": build_version,
         "SONAR_VERSION": primary_sonar_id,
         "SONAR_TARGETS": sonar_targets,
-        "PIPELINE_MODE": "sonar_only" if pipeline_mode == "sonar_only" else "full",
+        "PIPELINE_MODE": effective_mode,
     }
+    if selected_set is not None:
+        for step_id, env_name in all_step_flags:
+            ci_vars[env_name] = "true" if step_id in selected_set else "false"
     git_repo_url = (project.get("gitlab_repo_url") or "").strip()
     if git_repo_url:
         ci_vars["GIT_REPO_URL"] = git_repo_url
@@ -1543,11 +1575,18 @@ def trigger_gitlab_pipeline(
     pom_subdir = (project.get("pom_subdir") or "").strip().strip("/")
     if pom_subdir:
         ci_vars["POM_SUBDIR"] = pom_subdir
+    build_work_root = (global_cfg.get("build_work_root") or "").strip().rstrip("/")
+    if build_work_root:
+        ci_vars["BUILD_WORK_ROOT"] = build_work_root
     if effective_sonar_key:
         ci_vars["SONAR_PROJECT_KEY"] = effective_sonar_key
-    if sonar_project_date and sonar_project_date.strip():
-        ci_vars["SONAR_PROJECT_DATE"] = sonar_project_date.strip()
-    if ze_dump_path and pipeline_mode != "sonar_only":
+    eff_sonar_date = (sonar_project_date or "").strip()
+    if not eff_sonar_date and ze_dump_path:
+        eff_sonar_date = extract_date_from_ze_path(ze_dump_path)
+    if eff_sonar_date:
+        ci_vars["SONAR_PROJECT_DATE"] = eff_sonar_date
+    run_import_enabled = (selected_set is None and pipeline_mode != "sonar_only") or (selected_set is not None and "import" in selected_set)
+    if ze_dump_path and run_import_enabled:
         ci_vars["ZE_DUMP_PATH"] = ze_dump_path.strip()
 
     trigger_token = (project.get("gitlab_trigger_token") or "").strip()
@@ -1608,15 +1647,28 @@ PIPELINE_TERMINAL_STATUSES = {"success", "failed", "canceled", "skipped", "manua
 def build_initial_pipeline_steps(
     pipeline_mode: str,
     sonar_servers: list[dict[str, Any]],
+    selected_steps: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Construit la liste initiale des etapes Import ZE, Build, JaCoCo et Sonar (par instance)."""
-    is_sonar_only = pipeline_mode == "sonar_only"
+    if selected_steps is not None:
+        sel = {str(s).strip().lower() for s in selected_steps}
+        skip_import = "import" not in sel
+        skip_build = "build" not in sel
+        skip_jacoco = "jacoco" not in sel
+        skip_sonar = "sonar" not in sel
+    else:
+        is_sonar_only = pipeline_mode == "sonar_only"
+        skip_import = is_sonar_only
+        skip_build = is_sonar_only
+        skip_jacoco = is_sonar_only
+        skip_sonar = False
+
     steps: list[dict[str, Any]] = [
         {
             "id": "import",
             "label": "Import ZE",
             "kind": "import",
-            "status": "skipped" if is_sonar_only else "pending",
+            "status": "skipped" if skip_import else "pending",
             "web_url": "",
             "duration": None,
         },
@@ -1624,7 +1676,7 @@ def build_initial_pipeline_steps(
             "id": "build",
             "label": "Build",
             "kind": "build",
-            "status": "skipped" if is_sonar_only else "pending",
+            "status": "skipped" if skip_build else "pending",
             "web_url": "",
             "duration": None,
         },
@@ -1632,7 +1684,7 @@ def build_initial_pipeline_steps(
             "id": "jacoco",
             "label": "JaCoCo",
             "kind": "jacoco",
-            "status": "skipped" if is_sonar_only else "pending",
+            "status": "skipped" if skip_jacoco else "pending",
             "web_url": "",
             "duration": None,
         },
@@ -1647,7 +1699,7 @@ def build_initial_pipeline_steps(
                 "server_id": sid,
                 "label": f"Sonar · {sname}",
                 "kind": "sonar",
-                "status": "pending",
+                "status": "skipped" if skip_sonar else "pending",
                 "web_url": "",
                 "duration": None,
             }
@@ -1927,6 +1979,7 @@ def sync_single_project(
     all_dumps_cache: list[str] | None = None,
     progress_cb: ProgressCallback | None = None,
     sonar_project_date: str | None = None,
+    steps: list[str] | None = None,
 ) -> dict[str, Any]:
     proj_id = project["id"]
     proj_name = project.get("name", proj_id)
@@ -2149,6 +2202,7 @@ def sync_single_project(
                 pipeline_mode=pipeline_mode,
                 ze_dump_path=latest_dump if push_mode == "gitlab_ci" else None,
                 sonar_project_date=sonar_project_date,
+                steps=steps,
             )
             resolved_servers = resolve_project_sonar_servers(
                 global_cfg,

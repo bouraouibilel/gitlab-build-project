@@ -598,6 +598,11 @@
             <input type="text" id="gSshKeyPath" placeholder="~/.ssh/id_ed25519 (vide = défaut)">
           </div>
           <div>
+            <label for="gBuildWorkRoot">Répertoire racine de checkout / build</label>
+            <input type="text" id="gBuildWorkRoot" placeholder="/opt/gitdata/tma-synch">
+            <div class="help">Chaque projet est cloné dans <code>&lt;racine&gt;/&lt;app&gt;/&lt;app&gt;-&lt;version&gt;</code>.</div>
+          </div>
+          <div>
             <label for="gInterval">Intervalle synchro auto (minutes)</label>
             <input type="number" id="gInterval" min="1" max="1440">
           </div>
@@ -712,19 +717,40 @@
         </div>
       </div>
 
+      <div style="margin-bottom:12px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; background:#f8fafc;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+          <label style="margin:0; font-size:12px; font-weight:700;">Étapes du pipeline à exécuter</label>
+          <div style="display:flex; gap:5px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" onclick="applyStepPreset('full')">Complet</button>
+            <button type="button" class="btn btn-sm" onclick="applyStepPreset('sonar_only')">Sonar + Rapport</button>
+            <button type="button" class="btn btn-sm" onclick="applyStepPreset('upload_only')">Upload Sonar seul</button>
+            <button type="button" class="btn btn-sm" onclick="applyStepPreset('report_only')">Rapport seul</button>
+          </div>
+        </div>
+        <div id="mStepsChecklist" style="display:flex; flex-wrap:wrap; gap:8px 14px; font-size:12.5px;">
+          <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="import" checked onchange="onModalStepsChange()"> Import ZE</label>
+          <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="build" checked onchange="onModalStepsChange()"> Build Maven</label>
+          <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="jacoco" checked onchange="onModalStepsChange()"> Tests &amp; JaCoCo</label>
+          <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="sonar" checked onchange="onModalStepsChange()"> Upload Sonar</label>
+          <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="diff" checked onchange="onModalStepsChange()"> Diff Git</label>
+          <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="sonar_report" checked onchange="onModalStepsChange()"> Extraction Sonar</label>
+          <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="mantis" checked onchange="onModalStepsChange()"> Tickets GDA</label>
+        </div>
+        <div class="help" id="mStepsHint" style="margin-top:6px;">Cochez uniquement les étapes souhaitées (ex: relancer juste l'extraction de vulnérabilités sans rebuilder).</div>
+      </div>
+
       <div class="grid-2" style="margin-bottom:12px;">
         <div>
-          <label for="mPipelineMode">Mode d'exécution GitLab CI</label>
-          <select id="mPipelineMode" onchange="onModalPipelineModeChange()">
-            <option value="full">Complet (Build + JaCoCo + Sonar)</option>
-            <option value="sonar_only">Sonar uniquement (conserve Build + JaCoCo existants)</option>
-          </select>
-          <div class="help">Utiliser « Sonar uniquement » pour déployer l'analyse vers de nouveaux serveurs Sonar sans rebuilder.</div>
-        </div>
-        <div>
-          <label for="mSonarServers">Serveur(s) SonarQube où déployer l'analyse</label>
+          <label for="mSonarServers">Serveur(s) SonarQube ciblés</label>
           <select id="mSonarServers" multiple size="3" onchange="updateModalAlreadyScannedState()"></select>
           <div class="help">Maintenir Ctrl/Cmd pour sélectionner plusieurs serveurs.</div>
+        </div>
+        <div style="display:none;">
+          <select id="mPipelineMode">
+            <option value="custom">Personnalisé</option>
+            <option value="full">Complet</option>
+            <option value="sonar_only">Sonar uniquement</option>
+          </select>
         </div>
       </div>
 
@@ -1304,6 +1330,7 @@ function renderGlobal() {
   document.getElementById("gRemoteUser").value = g.remote_user || "";
   document.getElementById("gRemoteHost").value = g.remote_host || "";
   document.getElementById("gSshKeyPath").value = g.ssh_key_path || "";
+  document.getElementById("gBuildWorkRoot").value = g.build_work_root || "/opt/gitdata/tma-synch";
   document.getElementById("gInterval").value = g.sync_interval_minutes || 15;
   document.getElementById("gScheduler").checked = Boolean(g.auto_scheduler_enabled);
   document.getElementById("gInsecureTls").checked = Boolean(g.gitlab_insecure_tls);
@@ -1565,9 +1592,78 @@ function isVersionInServerList(ver, dumpPath, serverVersions) {
   return false;
 }
 
+function extractDateFromZePath(zePath) {
+  const norm = (zePath || "").replace(/\\/g, "/");
+  const parts = norm.split("/").filter(Boolean);
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const m = parts[i].match(/(?<!\d)(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)/);
+    if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  }
+  return "";
+}
+
+function getSelectedModalSteps() {
+  return Array.from(document.querySelectorAll("#mStepsChecklist .m-step-cb:checked")).map(cb => cb.value);
+}
+
+function applyStepPreset(preset) {
+  const map = {
+    full: ["import", "build", "jacoco", "sonar", "diff", "sonar_report", "mantis"],
+    sonar_only: ["sonar", "sonar_report", "mantis"],
+    upload_only: ["sonar"],
+    report_only: ["sonar_report"],
+  };
+  const wanted = new Set(map[preset] || map.full);
+  document.querySelectorAll("#mStepsChecklist .m-step-cb").forEach(cb => {
+    cb.checked = wanted.has(cb.value);
+  });
+  onModalStepsChange();
+}
+
+function onModalStepsChange() {
+  const steps = getSelectedModalSteps();
+  const pushCheck = document.getElementById("mPushZe");
+  const submitBtn = document.getElementById("mSubmitBtn");
+  const hasImport = steps.includes("import");
+  if (!hasImport && pushCheck) {
+    pushCheck.checked = false;
+    toggleModalZeSelect();
+  }
+  const modeSel = document.getElementById("mPipelineMode");
+  if (modeSel) {
+    if (steps.length === 7) modeSel.value = "full";
+    else if (!hasImport && !steps.includes("build") && !steps.includes("jacoco") && !steps.includes("diff")) modeSel.value = "sonar_only";
+    else modeSel.value = "custom";
+  }
+  if (submitBtn) {
+    const batch = collectModalMatrixBatch();
+    if (batch.length) {
+      submitBtn.textContent = `Lancer la sélection (${batch.length} version${batch.length > 1 ? "s" : ""})`;
+    } else if (!steps.length) {
+      submitBtn.textContent = "Sélectionner au moins 1 étape";
+      submitBtn.disabled = true;
+    } else {
+      submitBtn.textContent = `Lancer (${steps.length} étape${steps.length > 1 ? "s" : ""})`;
+      submitBtn.disabled = false;
+    }
+  }
+  updateModalAlreadyScannedState();
+}
+
 function updateModalAlreadyScannedState() {
   const warnEl = document.getElementById("mAlreadyScannedWarn");
   const submitBtn = document.getElementById("mSubmitBtn");
+  const steps = getSelectedModalSteps();
+  if (!steps.length) {
+    warnEl.style.display = "none";
+    submitBtn.disabled = true;
+    return;
+  }
+  if (!steps.includes("sonar")) {
+    warnEl.style.display = "none";
+    submitBtn.disabled = false;
+    return;
+  }
   const customVer = document.getElementById("mCustomVersion").value.trim();
   const pushZe = document.getElementById("mPushZe").checked;
   const zeDump = pushZe ? document.getElementById("mZeDump").value : "";
@@ -1760,21 +1856,16 @@ function openBuildModal(id) {
   document.getElementById("mSonarOverrideInfo").textContent = "Permet de cibler un autre projet/clé SonarQube sans modifier la config par défaut.";
 
   populateModalSelects(p, st, vc);
-  onModalPipelineModeChange();
+  applyStepPreset("full");
+  const selDump = document.getElementById("mZeDump").value;
+  if (mSonarDateEl && selDump) {
+    mSonarDateEl.value = extractDateFromZePath(selDump);
+  }
   document.getElementById("buildModalBackdrop").style.display = "flex";
 }
 
 function onModalPipelineModeChange() {
-  const mode = document.getElementById("mPipelineMode").value;
-  const pushCheck = document.getElementById("mPushZe");
-  const submitBtn = document.getElementById("mSubmitBtn");
-  if (mode === "sonar_only") {
-    pushCheck.checked = false;
-    toggleModalZeSelect();
-    submitBtn.textContent = "Déployer Sonar uniquement";
-  } else {
-    submitBtn.textContent = "Lancer Build + Sonar";
-  }
+  onModalStepsChange();
 }
 
 async function refreshModalZe() {
@@ -1838,6 +1929,9 @@ function onModalDumpChange() {
     document.getElementById("mCustomVersion").value = v;
     document.getElementById("mGitRef").value = v;
   }
+  const d = extractDateFromZePath(sel.value || "");
+  const dateEl = document.getElementById("mSonarDate");
+  if (dateEl && d) dateEl.value = d;
   updateModalAlreadyScannedState();
 }
 
@@ -1853,21 +1947,27 @@ function onModalVersionPick() {
 async function submitBuildModal(e) {
   e.preventDefault();
   const id = document.getElementById("mProjId").value;
-  const pipelineMode = document.getElementById("mPipelineMode").value;
-  const pushZe = document.getElementById("mPushZe").checked && pipelineMode !== "sonar_only";
+  const steps = getSelectedModalSteps();
+  if (!steps.length) {
+    showToast("Sélectionnez au moins une étape à exécuter.", true);
+    return;
+  }
+  const pipelineMode = document.getElementById("mPipelineMode").value || "custom";
+  const pushZe = document.getElementById("mPushZe").checked && steps.includes("import");
   const zeDump = document.getElementById("mZeDump").value;
   const customVer = document.getElementById("mCustomVersion").value.trim();
   const gitRef = document.getElementById("mGitRef").value.trim() || customVer;
   const serverIds = getSelectedValues("mSonarServers");
   const sonarKeyOverride = document.getElementById("mSonarKeyOverride").value.trim();
-  const sonarProjectDate = (document.getElementById("mSonarDate")?.value || "").trim();
+  const sonarProjectDate = (document.getElementById("mSonarDate")?.value || "").trim() || extractDateFromZePath(zeDump);
   const batch = collectModalMatrixBatch();
 
   try {
     const payload = batch.length
       ? {
           async: true,
-          pipeline_mode: pipelineMode,
+          pipeline_mode: "custom",
+          steps,
           push_ze: pushZe,
           sonar_project_key: sonarKeyOverride,
           sonar_project_date: sonarProjectDate,
@@ -1875,7 +1975,8 @@ async function submitBuildModal(e) {
         }
       : {
           async: true,
-          pipeline_mode: pipelineMode,
+          pipeline_mode: "custom",
+          steps,
           push_ze: pushZe && Boolean(zeDump),
           ze_dump: zeDump,
           build_version: customVer,
@@ -1893,9 +1994,9 @@ async function submitBuildModal(e) {
     ensurePolling();
     closeBuildModal();
     if (batch.length) {
-      showToast(`File lancée (${batch.length} version(s), plus petite d'abord : ${batch.map(b => b.build_version).join(" → ")}).`);
+      showToast(`File lancée (${batch.length} version(s), étapes: ${steps.join(", ")}).`);
     } else {
-      showToast(`${pipelineMode === "sonar_only" ? "Sonar uniquement" : "Build + Sonar"} lancé pour ${customVer} (${serverIds.join(", ")}).`);
+      showToast(`Pipeline lancé pour ${customVer} (étapes: ${steps.join(", ")}).`);
     }
   } catch (err) {
     showToast(err.message, true);
@@ -2012,6 +2113,7 @@ async function saveGlobal(e) {
     remote_user: document.getElementById("gRemoteUser").value.trim(),
     remote_host: document.getElementById("gRemoteHost").value.trim(),
     ssh_key_path: document.getElementById("gSshKeyPath").value.trim(),
+    build_work_root: document.getElementById("gBuildWorkRoot").value.trim(),
     sync_interval_minutes: parseInt(document.getElementById("gInterval").value || "15", 10),
     auto_scheduler_enabled: document.getElementById("gScheduler").checked,
     gitlab_insecure_tls: document.getElementById("gInsecureTls").checked
