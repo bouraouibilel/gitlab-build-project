@@ -2517,12 +2517,16 @@ function updateModalMatrixSummary() {
   const submitBtn = document.getElementById("mSubmitBtn");
   const warnEl = document.getElementById("mAlreadyScannedWarn");
   const batch = collectModalMatrixBatch();
+  const dateEl = document.getElementById("mSonarDate");
   if (batch.length) {
     const planTxt = batch.map(b => `${b.build_version} → [${b.sonar_server_ids.join(", ")}]`).join(" puis ");
     summaryEl.textContent = `Plan d'exécution (${batch.length} version(s), plus petite d'abord) : ${planTxt}`;
     warnEl.style.display = "none";
     submitBtn.disabled = false;
     submitBtn.textContent = `Lancer la sélection (${batch.length} version${batch.length > 1 ? "s" : ""})`;
+    if (dateEl) {
+      dateEl.value = (batch.length === 1 && batch[0].ze_dump) ? extractDateFromZePath(batch[0].ze_dump) : "";
+    }
   } else {
     summaryEl.textContent = "Cochez les versions à builder par serveur ci-dessus (ou utilisez la sélection manuelle ci-dessous).";
     const mode = document.getElementById("mPipelineMode").value;
@@ -2551,7 +2555,8 @@ function populateModalSelects(p, st, vc) {
   if (vc.suggested_dump) dumpSel.value = vc.suggested_dump;
 
   const pushCheck = document.getElementById("mPushZe");
-  pushCheck.checked = dumps.length > 0;
+  const suggestedIsGitOnly = Boolean(vc.suggested_version && !vc.suggested_dump);
+  pushCheck.checked = dumps.length > 0 && !suggestedIsGitOnly;
   toggleModalZeSelect();
 
   const sonarVersSet = new Set((vc.sonar_versions || vc.sonar?.versions || []).map(normalizeVerTag));
@@ -2601,9 +2606,10 @@ function openBuildModal(id) {
 
   populateModalSelects(p, st, vc);
   applyStepPreset("full");
+  const pushZeChecked = Boolean(document.getElementById("mPushZe")?.checked);
   const selDump = document.getElementById("mZeDump").value;
-  if (mSonarDateEl && selDump) {
-    mSonarDateEl.value = extractDateFromZePath(selDump);
+  if (mSonarDateEl) {
+    mSonarDateEl.value = (pushZeChecked && selDump) ? extractDateFromZePath(selDump) : "";
   }
   updateModalMavenAliasHint();
   document.getElementById("buildModalBackdrop").style.display = "flex";
@@ -2663,7 +2669,12 @@ function closeBuildModal() {
 
 function toggleModalZeSelect() {
   const checked = document.getElementById("mPushZe").checked;
-  document.getElementById("mZeDump").disabled = !checked;
+  const dumpSel = document.getElementById("mZeDump");
+  dumpSel.disabled = !checked;
+  const dateEl = document.getElementById("mSonarDate");
+  if (dateEl) {
+    dateEl.value = (checked && dumpSel.value) ? extractDateFromZePath(dumpSel.value) : "";
+  }
 }
 
 function onModalDumpChange() {
@@ -2674,18 +2685,46 @@ function onModalDumpChange() {
     document.getElementById("mCustomVersion").value = v;
     document.getElementById("mGitRef").value = v;
   }
-  const d = extractDateFromZePath(sel.value || "");
+  const pushChecked = Boolean(document.getElementById("mPushZe")?.checked);
+  const d = (pushChecked && sel.value) ? extractDateFromZePath(sel.value) : "";
   const dateEl = document.getElementById("mSonarDate");
-  if (dateEl && d) dateEl.value = d;
+  if (dateEl) dateEl.value = d;
   updateModalAlreadyScannedState();
   updateModalMavenAliasHint();
 }
 
 function onModalVersionPick() {
   const v = document.getElementById("mVersionSelect").value;
+  const dateEl = document.getElementById("mSonarDate");
   if (v) {
     document.getElementById("mCustomVersion").value = v;
     document.getElementById("mGitRef").value = v;
+    // Verifier si cette version correspond a un dump ZE ; sinon decocher ZE et vider la date ZE
+    const dumpSel = document.getElementById("mZeDump");
+    const pushCheck = document.getElementById("mPushZe");
+    const nv = normalizeVerTag(v);
+    let matchedDump = "";
+    if (dumpSel) {
+      for (const opt of Array.from(dumpSel.options)) {
+        const ov = opt.getAttribute("data-version") || "";
+        if (opt.value && ov && normalizeVerTag(ov) === nv) {
+          matchedDump = opt.value;
+          break;
+        }
+      }
+    }
+    if (matchedDump) {
+      dumpSel.value = matchedDump;
+      if (pushCheck) pushCheck.checked = true;
+      dumpSel.disabled = false;
+      if (dateEl) dateEl.value = extractDateFromZePath(matchedDump);
+    } else {
+      if (pushCheck) pushCheck.checked = false;
+      if (dumpSel) dumpSel.disabled = true;
+      if (dateEl) dateEl.value = "";
+    }
+  } else if (dateEl) {
+    dateEl.value = "";
   }
   updateModalAlreadyScannedState();
   updateModalMavenAliasHint();
@@ -2706,7 +2745,8 @@ async function submitBuildModal(e) {
   const gitRef = document.getElementById("mGitRef").value.trim() || customVer;
   const serverIds = getSelectedValues("mSonarServers");
   const sonarKeyOverride = document.getElementById("mSonarKeyOverride").value.trim();
-  const sonarProjectDate = (document.getElementById("mSonarDate")?.value || "").trim() || extractDateFromZePath(zeDump);
+  const manualSonarDate = (document.getElementById("mSonarDate")?.value || "").trim();
+  const sonarProjectDate = manualSonarDate || (pushZe && zeDump ? extractDateFromZePath(zeDump) : "");
   const mavenAliasOverride = document.getElementById("mMavenAlias")?.value || "";
   const batch = collectModalMatrixBatch();
 
@@ -2718,7 +2758,7 @@ async function submitBuildModal(e) {
           steps,
           push_ze: pushZe,
           sonar_project_key: sonarKeyOverride,
-          sonar_project_date: sonarProjectDate,
+          sonar_project_date: manualSonarDate,
           maven_alias: mavenAliasOverride || undefined,
           batch
         }
@@ -2727,7 +2767,7 @@ async function submitBuildModal(e) {
           pipeline_mode: "custom",
           steps,
           push_ze: pushZe && Boolean(zeDump),
-          ze_dump: zeDump,
+          ze_dump: pushZe ? zeDump : "",
           build_version: customVer,
           ref: gitRef,
           sonar_server_ids: serverIds,
