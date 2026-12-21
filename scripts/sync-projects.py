@@ -1676,6 +1676,84 @@ def sync_sonar_tokens_to_gitlab_ci(
         return []
 
 
+def parse_maven_version_rules(raw: Any) -> list[tuple[str, str]]:
+    """
+    Parse les regles d'alias Maven par version.
+    Formats supportes :
+      - Chaine separee par retours a la ligne ou virgules : '2025.*=mvn_java8, 2026.*=mvn_m1-2'
+      - Liste de dicts : [{'pattern': '2025.*', 'alias': 'mvn_java8'}]
+    """
+    rules: list[tuple[str, str]] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                pat = str(item.get("pattern") or "").strip()
+                al = str(item.get("alias") or "").strip()
+                if pat and al:
+                    rules.append((pat, al))
+        return rules
+    if isinstance(raw, str):
+        for chunk in re.split(r"[\r\n,;]+", raw):
+            part = chunk.strip()
+            if not part or "=" not in part:
+                continue
+            pat, al = part.split("=", 1)
+            pat = pat.strip()
+            al = al.strip()
+            if pat and al:
+                rules.append((pat, al))
+    return rules
+
+
+def resolve_maven_alias(
+    global_cfg: dict[str, Any],
+    project: dict[str, Any],
+    target_version: str = "",
+    alias_override: str | None = None,
+) -> dict[str, str]:
+    """
+    Resout l'alias Java/Maven a utiliser pour un projet et une version donnee.
+    Priorite :
+      1. alias_override (choisi manuellement pour ce build ; '__default__' force la conf par defaut)
+      2. Regles par version du projet (maven_version_rules, glob fnmatch)
+      3. Alias par defaut du projet (default_maven_alias)
+      4. Aucun (conf par defaut du serveur de build)
+    """
+    chosen_name = ""
+    if alias_override is not None:
+        raw_ov = str(alias_override).strip()
+        if raw_ov == "__default__":
+            return {"name": "", "java_home": "", "mvn_bin": ""}
+        if raw_ov:
+            chosen_name = raw_ov
+
+    if not chosen_name and target_version:
+        ver_low = target_version.strip().lower()
+        ver_norm = normalize_version_tag(target_version)
+        for pat, al in parse_maven_version_rules(project.get("maven_version_rules")):
+            pat_low = pat.lower()
+            if fnmatch.fnmatchcase(ver_low, pat_low) or (ver_norm and fnmatch.fnmatchcase(ver_norm, pat_low)):
+                chosen_name = al
+                break
+
+    if not chosen_name:
+        chosen_name = str(project.get("default_maven_alias") or "").strip()
+
+    if not chosen_name:
+        return {"name": "", "java_home": "", "mvn_bin": ""}
+
+    for entry in (global_cfg.get("maven_aliases") or []):
+        if str(entry.get("name") or "").strip().lower() == chosen_name.lower():
+            return {
+                "name": str(entry.get("name") or chosen_name).strip(),
+                "java_home": str(entry.get("java_home") or "").strip(),
+                "mvn_bin": str(entry.get("mvn_bin") or "").strip(),
+            }
+
+    # Alias non declare dans global.maven_aliases : passe quand meme son nom a build.sh (resolution ~/.bashrc)
+    return {"name": chosen_name, "java_home": "", "mvn_bin": ""}
+
+
 def trigger_gitlab_pipeline(
     global_cfg: dict[str, Any],
     project: dict[str, Any],
@@ -1688,6 +1766,7 @@ def trigger_gitlab_pipeline(
     ze_dump_path: str | None = None,
     sonar_project_date: str | None = None,
     steps: list[str] | None = None,
+    maven_alias_override: str | None = None,
 ) -> dict[str, Any]:
     gitlab_url = (global_cfg.get("gitlab_url") or "").rstrip("/")
     ci_project_path, is_central, central_ref = resolve_ci_project_target(global_cfg, project)
@@ -1742,6 +1821,18 @@ def trigger_gitlab_pipeline(
         ci_vars["GIT_REPO_URL"] = git_repo_url
     if project.get("maven_profiles"):
         ci_vars["MAVEN_PROFILES"] = str(project["maven_profiles"]).strip()
+    resolved_mvn = resolve_maven_alias(
+        global_cfg,
+        project,
+        target_version=build_version,
+        alias_override=maven_alias_override,
+    )
+    if resolved_mvn["name"]:
+        ci_vars["BUILD_MVN_ALIAS"] = resolved_mvn["name"]
+    if resolved_mvn["java_home"]:
+        ci_vars["BUILD_JAVA_HOME"] = resolved_mvn["java_home"]
+    if resolved_mvn["mvn_bin"]:
+        ci_vars["BUILD_MVN_BIN"] = resolved_mvn["mvn_bin"]
     pom_subdir = (project.get("pom_subdir") or "").strip().strip("/")
     if pom_subdir:
         ci_vars["POM_SUBDIR"] = pom_subdir
@@ -2338,6 +2429,7 @@ def sync_single_project(
     progress_cb: ProgressCallback | None = None,
     sonar_project_date: str | None = None,
     steps: list[str] | None = None,
+    maven_alias_override: str | None = None,
 ) -> dict[str, Any]:
     proj_id = project["id"]
     proj_name = project.get("name", proj_id)
@@ -2561,6 +2653,7 @@ def sync_single_project(
                 ze_dump_path=latest_dump if push_mode == "gitlab_ci" else None,
                 sonar_project_date=sonar_project_date,
                 steps=steps,
+                maven_alias_override=maven_alias_override,
             )
             resolved_servers = resolve_project_sonar_servers(
                 global_cfg,

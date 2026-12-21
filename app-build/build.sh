@@ -87,10 +87,9 @@ log_step() {
 echo "----------------------------------------------------"
 echo "Application : $APP_NAME | Version : $TAG_VERSION | Action : $ACTION | Cible Sonar : $CIBLE ($sHost)"
 echo "Repertoire  : $PROJET_GIT_PATH"
-log_step() {
-    printf '[%s] [BUILD] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
-}
-
+if [ -n "${BUILD_MVN_ALIAS:-}" ] || [ -n "${BUILD_JAVA_HOME:-}" ] || [ -n "${BUILD_MVN_BIN:-}" ]; then
+    echo "Toolchain   : alias=${BUILD_MVN_ALIAS:-defaut} | JAVA_HOME=${BUILD_JAVA_HOME:-auto} | MVN=${BUILD_MVN_BIN:-auto}"
+fi
 echo "----------------------------------------------------"
 
 mkdir -p "$PROJET_BASE_PATH"
@@ -122,7 +121,7 @@ cleanup_old_builds() {
     fi
 }
 
-# --- Fonctions d'execution Maven (avec fallback si outils dans PATH) ---
+# --- Fonctions d'execution Maven (supporte alias Java/Maven personnalise + fallback defaut) ---
 mvn_m1_2() {
     local java_home="${JDK11_HOME:-/opt/java/jdk-11.0.12}"
     local mvn_bin="${MVN33_BIN:-/opt/maven/apache-maven-3.3.9/bin/mvn}"
@@ -141,6 +140,72 @@ mvn_m3_1() {
     else
         mvn "$@"
     fi
+}
+
+resolve_shell_alias() {
+    local alias_name="$1"
+    local line=""
+    local f
+    for f in "${HOME}/.bashrc" "${HOME}/.bash_profile" "${HOME}/.profile" /etc/profile.d/*.sh; do
+        [ -f "$f" ] || continue
+        line="$(grep -E "^[[:space:]]*alias[[:space:]]+${alias_name}=" "$f" 2>/dev/null | tail -n 1 || true)"
+        if [ -n "$line" ]; then
+            # Extrait le contenu entre quotes apres alias name=
+            line="${line#*=}"
+            line="${line#\'}"
+            line="${line%\'}"
+            line="${line#\"}"
+            line="${line%\"}"
+            printf '%s' "$line"
+            return 0
+        fi
+    done
+    return 1
+}
+
+run_mvn_build() {
+    local alias_name="${BUILD_MVN_ALIAS:-}"
+    local java_home="${BUILD_JAVA_HOME:-}"
+    local mvn_bin="${BUILD_MVN_BIN:-}"
+
+    # Si seul le nom d'alias est fourni, tenter de le resoudre depuis ~/.bashrc ou ~/.bash_profile
+    if [ -n "$alias_name" ] && [ -z "$java_home" ] && [ -z "$mvn_bin" ]; then
+        local resolved_cmd=""
+        resolved_cmd="$(resolve_shell_alias "$alias_name" || true)"
+        if [ -n "$resolved_cmd" ]; then
+            log_step "Alias shell '${alias_name}' resolu : ${resolved_cmd}"
+            local token
+            for token in $resolved_cmd; do
+                case "$token" in
+                    JAVA_HOME=*) java_home="${token#JAVA_HOME=}" ;;
+                    *mvn) mvn_bin="$token" ;;
+                esac
+            done
+        else
+            log_step "Info : alias '${alias_name}' introuvable dans ~/.bashrc — utilisation de la toolchain par defaut."
+        fi
+    fi
+
+    if [ -n "$java_home" ] || [ -n "$mvn_bin" ]; then
+        local eff_mvn="${mvn_bin:-mvn}"
+        if [ -n "$mvn_bin" ] && [ ! -x "$mvn_bin" ]; then
+            echo "Erreur : binaire Maven introuvable ou non executable pour l'alias '${alias_name}' : $mvn_bin" >&2
+            exit 1
+        fi
+        if [ -n "$java_home" ] && [ ! -d "$java_home" ]; then
+            echo "Erreur : repertoire JAVA_HOME introuvable pour l'alias '${alias_name}' : $java_home" >&2
+            exit 1
+        fi
+        log_step "Execution Maven avec alias '${alias_name:-custom}' (JAVA_HOME=${java_home:-defaut}, MVN=${eff_mvn})"
+        if [ -n "$java_home" ]; then
+            JAVA_HOME="$java_home" PATH="${java_home}/bin:${PATH}" "$eff_mvn" "$@"
+        else
+            "$eff_mvn" "$@"
+        fi
+        return $?
+    fi
+
+    mvn_m1_2 "$@"
 }
 
 # Charge une configuration locale optionnelle du projet (.ci-app.env) si presente
@@ -248,7 +313,7 @@ case "$ACTION" in
     LOG_FILE="$PROJET_BASE_PATH/maven_compile_${TAG_VERSION}.log"
     log_step "[4/4] Compilation Maven dans ${PROJET_MVN_DIR} (profils='${MAVEN_PROFILES}', log=$LOG_FILE)..."
 
-    mvn_m1_2 -Dfile.encoding=UTF-8 \
+    run_mvn_build -Dfile.encoding=UTF-8 \
       -e -U \
       clean install \
       -Dtest=n \
@@ -278,7 +343,7 @@ case "$ACTION" in
     LOG_FILE="$PROJET_BASE_PATH/maven_test_jacoco_${TAG_VERSION}.log"
     log_step "[2/2] Execution tests & rapport JaCoCo dans ${PROJET_MVN_DIR} (profils='${MAVEN_PROFILES}', log=$LOG_FILE)..."
 
-    mvn_m1_2 -e -U \
+    run_mvn_build -e -U \
       ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} \
       -Dmaven.test.failure.ignore=true \
       -Dfile.encoding=UTF-8 \
@@ -348,15 +413,7 @@ case "$ACTION" in
     ;;
 esac
 
-log_step() {
-    printf '[%s] [BUILD] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
-}
-
 echo "----------------------------------------------------"
 echo "Succes : L'etape '$ACTION' s'est terminee correctement pour $APP_NAME."
-log_step() {
-    printf '[%s] [BUILD] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
-}
-
 echo "----------------------------------------------------"
 exit 0

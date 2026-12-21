@@ -310,6 +310,9 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
     sonar_version_override = (body.get("sonar_version") or "").strip() or None
     sonar_key_override = (body.get("sonar_project_key") or "").strip() or None
     sonar_project_date = (body.get("sonar_project_date") or "").strip() or None
+    maven_alias_override = body.get("maven_alias")
+    if maven_alias_override is not None:
+        maven_alias_override = str(maven_alias_override).strip() or None
     sonar_server_ids_override = body.get("sonar_server_ids")
     selected_steps = body.get("steps") if isinstance(body.get("steps"), list) else None
     pipeline_mode = (body.get("pipeline_mode") or "full").strip()
@@ -370,6 +373,7 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
                     progress_cb=lambda step, pct, detail: set_project_progress(proj_id, "build", step, pct, detail, pct < 100),
                     sonar_project_date=sonar_project_date,
                     steps=selected_steps,
+                    maven_alias_override=maven_alias_override,
                 )
                 sp.save_state(state, STATE_PATH)
             set_project_progress(proj_id, "build", "Terminé", 100, f"Statut : {res.get('status')}", False)
@@ -411,6 +415,7 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
                 ze_dump_path=ze_dump if (push_ze and wants_import_step) else None,
                 sonar_project_date=sonar_project_date,
                 steps=selected_steps,
+                maven_alias_override=maven_alias_override,
             )
             resolved_servers = sp.resolve_project_sonar_servers(
                 cfg["global"],
@@ -1016,6 +1021,24 @@ class AppHandler(BaseHTTPRequestHandler):
                             })
                         cfg["global"]["sonar_servers"] = cleaned_servers
                         continue
+                    if k == "maven_aliases" and isinstance(v, list):
+                        cleaned_aliases: list[dict[str, str]] = []
+                        seen_names: set[str] = set()
+                        for item in v:
+                            if not isinstance(item, dict):
+                                continue
+                            aname = str(item.get("name") or "").strip()
+                            if not aname or aname.lower() in seen_names:
+                                continue
+                            seen_names.add(aname.lower())
+                            cleaned_aliases.append({
+                                "name": aname,
+                                "java_home": str(item.get("java_home") or "").strip(),
+                                "mvn_bin": str(item.get("mvn_bin") or "").strip(),
+                                "description": str(item.get("description") or "").strip(),
+                            })
+                        cfg["global"]["maven_aliases"] = cleaned_aliases
+                        continue
                     if k in ZE_UI_TO_ENV:
                         env_key = ZE_UI_TO_ENV[k]
                         if k == "ze_sftp_password" and not v:
@@ -1131,6 +1154,8 @@ class AppHandler(BaseHTTPRequestHandler):
                     "sonar_server_ids": sonar_server_ids,
                     "sonar_project_key": (body.get("sonar_project_key") or "").strip(),
                     "maven_profiles": (body.get("maven_profiles") or "").strip(),
+                    "default_maven_alias": (body.get("default_maven_alias") or "").strip(),
+                    "maven_version_rules": (body.get("maven_version_rules") or "").strip(),
                     "pom_subdir": (body.get("pom_subdir") or "").strip().strip("/"),
                 }
                 cfg["projects"].append(project)
@@ -1375,6 +1400,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         "build_version": (item.get("build_version") or "").strip(),
                         "ref": (item.get("ref") or item.get("build_version") or "").strip(),
                         "sonar_server_ids": item.get("sonar_server_ids") or body.get("sonar_server_ids"),
+                        "maven_alias": item.get("maven_alias") if item.get("maven_alias") is not None else body.get("maven_alias"),
                     }
                     g_chk = sp.check_version_already_in_sonar(
                         cfg_chk["global"],

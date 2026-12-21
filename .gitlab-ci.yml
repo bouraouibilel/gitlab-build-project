@@ -93,6 +93,15 @@ variables:
   MAVEN_PROFILES:
     value: ""
     description: "Profils Maven optionnels séparés par des virgules (ex: profil1,profil2)"
+  BUILD_MVN_ALIAS:
+    value: ""
+    description: "Alias Java/Maven optionnel pour ce build (ex: mvn_java8, mvn_m1-2, mvn_m3-0 ; vide = défaut)"
+  BUILD_JAVA_HOME:
+    value: ""
+    description: "Chemin JAVA_HOME optionnel résolu depuis l'alias (vide = défaut)"
+  BUILD_MVN_BIN:
+    value: ""
+    description: "Chemin complet du binaire mvn optionnel résolu depuis l'alias (vide = défaut)"
   POM_SUBDIR:
     value: ""
     description: "Sous-répertoire du pom.xml parent si le module parent n'est pas à la racine (ex: mon-appli-parent)"
@@ -297,6 +306,9 @@ build_job:
         emit_env BUILD_WORK_DIR "${RESOLVED_WORK_DIR}"
         emit_env GIT_REPO_URL "${RESOLVED_GIT_URL}"
         emit_env MAVEN_PROFILES "${MAVEN_PROFILES}"
+        emit_env BUILD_MVN_ALIAS "${BUILD_MVN_ALIAS:-}"
+        emit_env BUILD_JAVA_HOME "${BUILD_JAVA_HOME:-}"
+        emit_env BUILD_MVN_BIN "${BUILD_MVN_BIN:-}"
         emit_env POM_SUBDIR "${POM_SUBDIR}"
         emit_env TARGET_VERSION "${TARGET_VERSION}"
         emit_env SONAR_VERSION "${SONAR_VERSION}"
@@ -326,6 +338,9 @@ jacoco_job:
         emit_env APP_NAME "${RESOLVED_APP_NAME}"
         emit_env BUILD_WORK_DIR "${RESOLVED_WORK_DIR}"
         emit_env MAVEN_PROFILES "${MAVEN_PROFILES}"
+        emit_env BUILD_MVN_ALIAS "${BUILD_MVN_ALIAS:-}"
+        emit_env BUILD_JAVA_HOME "${BUILD_JAVA_HOME:-}"
+        emit_env BUILD_MVN_BIN "${BUILD_MVN_BIN:-}"
         emit_env POM_SUBDIR "${POM_SUBDIR}"
         emit_env TARGET_VERSION "${TARGET_VERSION}"
         emit_env SONAR_VERSION "${SONAR_VERSION}"

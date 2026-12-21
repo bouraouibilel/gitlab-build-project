@@ -529,6 +529,21 @@
         </div>
       </div>
 
+      <div class="grid-2" style="margin-top:12px;">
+        <div>
+          <label for="projMavenAlias">Alias Java / Maven par défaut</label>
+          <select id="projMavenAlias">
+            <option value="">-- Défaut serveur de build --</option>
+          </select>
+          <div class="help">Configurés dans <em>Paramètres globaux &rarr; Alias Java / Maven</em>.</div>
+        </div>
+        <div>
+          <label for="projMavenRules">Règles d'alias par version (optionnel)</label>
+          <input type="text" id="projMavenRules" placeholder="ex: 2025.*=mvn_java8, 2026.*=mvn_m1-2, 2027.*=mvn_m3-0">
+          <div class="help">Format <code>motif=alias</code> séparés par des virgules. Prioritaire sur l'alias par défaut du projet.</div>
+        </div>
+      </div>
+
       <details style="margin-top:12px;">
         <summary>Options avancées (optionnel)</summary>
         <div class="grid-3" style="margin-top:10px;">
@@ -689,6 +704,77 @@
           <div style="margin-top:14px; display:flex; gap:10px;">
             <button type="submit" class="btn btn-primary">Enregistrer le serveur</button>
             <button type="button" class="btn" onclick="closeSonarServerForm()">Annuler</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- ALIAS JAVA / MAVEN (TOOLCHAINS DE BUILD) -->
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Alias Java / Maven (Toolchains de build)</h2>
+          <div class="help" style="margin:2px 0 0;">Définissez vos couples <code>JAVA_HOME</code> / <code>mvn</code> pour builder différentes versions avec la bonne toolchain (sinon la config par défaut du serveur est utilisée).</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-primary" onclick="openMavenAliasForm()">+ Ajouter un alias</button>
+      </div>
+
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Alias</th>
+              <th>JAVA_HOME</th>
+              <th>Binaire Maven (mvn)</th>
+              <th>Description</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="mavenAliasesBody">
+            <tr><td colspan="5" style="color:#64748b;">Aucun alias configuré (utilise la toolchain par défaut du serveur de build).</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- FORMULAIRE AJOUT / MODIFICATION ALIAS MAVEN (AFFICHE A LA DEMANDE) -->
+      <div class="sub-panel" id="mavenAliasFormWrap">
+        <div class="card-head" style="margin-bottom:12px; padding-bottom:8px;">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <strong id="mvnAliasFormTitle" style="font-size:14px;">Ajouter un alias Java / Maven</strong>
+            <span id="mvnAliasEditingBadge" class="badge b-info" style="display:none;">Mode édition</span>
+          </div>
+          <button type="button" class="btn btn-sm" onclick="closeMavenAliasForm()" title="Masquer le formulaire">✕ Fermer</button>
+        </div>
+        <form id="mavenAliasForm" onsubmit="saveMavenAliasForm(event)">
+          <input type="hidden" id="mvnAliasEditIdx" value="-1">
+          <div style="margin-bottom:12px;">
+            <label for="mvnAliasRawPaste">Import rapide depuis une ligne <code>alias ...</code> (optionnel)</label>
+            <input type="text" id="mvnAliasRawPaste" placeholder="ex: alias mvn_java8='JAVA_HOME=/opt/java/jdk1.8.0_461 /opt/maven/apache-maven-3.3.9/bin/mvn'" oninput="parseRawMavenAliasLine()">
+            <div class="help">Collez votre ligne d'alias Bash pour pré-remplir automatiquement les champs ci-dessous.</div>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="mvnAliasName">Nom de l'alias *</label>
+              <input type="text" id="mvnAliasName" required placeholder="ex: mvn_java8">
+            </div>
+            <div>
+              <label for="mvnAliasDesc">Description (optionnel)</label>
+              <input type="text" id="mvnAliasDesc" placeholder="ex: Java 8 + Maven 3.3.9">
+            </div>
+          </div>
+          <div class="grid-2" style="margin-top:12px;">
+            <div>
+              <label for="mvnAliasJavaHome">JAVA_HOME</label>
+              <input type="text" id="mvnAliasJavaHome" placeholder="ex: /opt/java/jdk-17.0.11">
+            </div>
+            <div>
+              <label for="mvnAliasMvnBin">Chemin complet du binaire <code>mvn</code></label>
+              <input type="text" id="mvnAliasMvnBin" placeholder="ex: /opt/maven/apache-maven-3.9.6/bin/mvn">
+            </div>
+          </div>
+          <div style="margin-top:14px; display:flex; gap:10px;">
+            <button type="submit" class="btn btn-primary">Enregistrer l'alias</button>
+            <button type="button" class="btn" onclick="closeMavenAliasForm()">Annuler</button>
           </div>
         </form>
       </div>
@@ -870,7 +956,7 @@
         </div>
         <div>
           <label for="mCustomVersion">Version / Tag à builder (BUILD_VERSION) *</label>
-          <input type="text" id="mCustomVersion" required placeholder="ex: 20271.1.0" oninput="updateModalAlreadyScannedState()">
+          <input type="text" id="mCustomVersion" required placeholder="ex: 20271.1.0" oninput="updateModalAlreadyScannedState(); updateModalMavenAliasHint();">
         </div>
       </div>
 
@@ -905,6 +991,13 @@
           <label for="mSonarServers">Serveur(s) SonarQube ciblés</label>
           <select id="mSonarServers" multiple size="3" onchange="updateModalAlreadyScannedState()"></select>
           <div class="help">Maintenir Ctrl/Cmd pour sélectionner plusieurs serveurs.</div>
+        </div>
+        <div>
+          <label for="mMavenAlias">Alias Java / Maven pour ce build</label>
+          <select id="mMavenAlias" onchange="updateModalMavenAliasHint()">
+            <option value="">-- Automatique (règle version / défaut projet) --</option>
+          </select>
+          <div class="help" id="mMavenAliasHint">Utilise la règle de version du projet ou la toolchain par défaut.</div>
         </div>
         <div style="display:none;">
           <select id="mPipelineMode">
@@ -1421,6 +1514,8 @@ function renderProjects() {
           <div class="mono help">${escapeHtml(p.gitlab_project_path || p.gitlab_repo_url)}</div>
           ${p.pom_subdir ? `<div class="mono help">POM : ${escapeHtml(p.pom_subdir)}/pom.xml</div>` : ""}
           ${p.maven_profiles ? `<div class="mono help">Profils : ${escapeHtml(p.maven_profiles)}</div>` : ""}
+          ${p.default_maven_alias ? `<div class="mono help">Alias Maven : ${escapeHtml(p.default_maven_alias)}</div>` : ""}
+          ${p.maven_version_rules ? `<div class="mono help">Règles Maven : ${escapeHtml(p.maven_version_rules)}</div>` : ""}
         </td>
         <td>${renderSonarCell(p, vc)}</td>
         <td>${renderZeProposalCell(p, vc)}</td>
@@ -1623,10 +1718,201 @@ async function deleteSonarServer(idx) {
   }
 }
 
+function populateMavenAliasSelect(selectId, selectedVal, includeAuto = false) {
+  const el = document.getElementById(selectId);
+  if (!el) return;
+  const aliases = currentConfig.global?.maven_aliases || [];
+  const opts = includeAuto
+    ? [
+        `<option value="">-- Automatique (règle version / défaut projet) --</option>`,
+        `<option value="__default__">-- Défaut serveur de build (aucun alias) --</option>`,
+      ]
+    : [`<option value="">-- Défaut serveur de build --</option>`];
+  aliases.forEach(a => {
+    const desc = a.description ? ` — ${a.description}` : (a.java_home ? ` (${a.java_home})` : "");
+    opts.push(`<option value="${escapeHtml(a.name)}">${escapeHtml(a.name)}${escapeHtml(desc)}</option>`);
+  });
+  el.innerHTML = opts.join("");
+  el.value = selectedVal || "";
+}
+
+function renderMavenAliasesTable(aliases) {
+  const tbody = document.getElementById("mavenAliasesBody");
+  if (!tbody) return;
+  const list = aliases && aliases.length ? aliases : [];
+  if (!list.length) {
+    tbody.innerHTML = `<tr><td colspan="5" style="color:#64748b;">Aucun alias configuré (utilise la toolchain par défaut du serveur de build).</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = list.map((a, idx) => `
+    <tr>
+      <td class="mono"><strong>${escapeHtml(a.name || "")}</strong></td>
+      <td class="mono">${escapeHtml(a.java_home || "(défaut)")}</td>
+      <td class="mono">${escapeHtml(a.mvn_bin || "mvn")}</td>
+      <td>${escapeHtml(a.description || "")}</td>
+      <td>
+        <div class="actions-cell">
+          <button type="button" class="btn btn-sm" onclick="editMavenAlias(${idx})">Modifier</button>
+          <button type="button" class="btn btn-sm btn-danger" onclick="deleteMavenAlias(${idx})">Supprimer</button>
+        </div>
+      </td>
+    </tr>
+  `).join("");
+}
+
+function parseRawMavenAliasLine() {
+  const raw = (document.getElementById("mvnAliasRawPaste")?.value || "").trim();
+  if (!raw) return;
+  const m = raw.match(/^(?:alias\s+)?([A-Za-z0-9_.\-]+)\s*=\s*['"]?(.+?)['"]?$/);
+  if (!m) return;
+  const aliasName = m[1].trim();
+  const body = m[2].trim();
+  if (aliasName) document.getElementById("mvnAliasName").value = aliasName;
+  const jMatch = body.match(/JAVA_HOME=([^\s'"]+)/);
+  if (jMatch) document.getElementById("mvnAliasJavaHome").value = jMatch[1];
+  const tokens = body.split(/\s+/).filter(t => !t.startsWith("JAVA_HOME="));
+  const mvnTok = tokens.find(t => t.endsWith("/mvn") || t === "mvn");
+  if (mvnTok) document.getElementById("mvnAliasMvnBin").value = mvnTok;
+}
+
+function openMavenAliasForm() {
+  document.getElementById("mavenAliasForm").reset();
+  document.getElementById("mvnAliasEditIdx").value = "-1";
+  document.getElementById("mvnAliasFormTitle").textContent = "Ajouter un alias Java / Maven";
+  document.getElementById("mvnAliasEditingBadge").style.display = "none";
+  const wrap = document.getElementById("mavenAliasFormWrap");
+  wrap.classList.add("open");
+  wrap.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  document.getElementById("mvnAliasRawPaste").focus();
+}
+
+function editMavenAlias(idx) {
+  const list = currentConfig.global?.maven_aliases || [];
+  const a = list[idx];
+  if (!a) return;
+  document.getElementById("mavenAliasForm").reset();
+  document.getElementById("mvnAliasEditIdx").value = String(idx);
+  document.getElementById("mvnAliasName").value = a.name || "";
+  document.getElementById("mvnAliasDesc").value = a.description || "";
+  document.getElementById("mvnAliasJavaHome").value = a.java_home || "";
+  document.getElementById("mvnAliasMvnBin").value = a.mvn_bin || "";
+  document.getElementById("mvnAliasFormTitle").textContent = `Modifier : ${a.name}`;
+  document.getElementById("mvnAliasEditingBadge").style.display = "inline-block";
+  const wrap = document.getElementById("mavenAliasFormWrap");
+  wrap.classList.add("open");
+  wrap.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  document.getElementById("mvnAliasName").focus();
+}
+
+function closeMavenAliasForm() {
+  document.getElementById("mavenAliasForm").reset();
+  document.getElementById("mvnAliasEditIdx").value = "-1";
+  document.getElementById("mavenAliasFormWrap").classList.remove("open");
+}
+
+async function saveMavenAliasForm(e) {
+  e.preventDefault();
+  const idx = parseInt(document.getElementById("mvnAliasEditIdx").value || "-1", 10);
+  const name = document.getElementById("mvnAliasName").value.trim();
+  const description = document.getElementById("mvnAliasDesc").value.trim();
+  const java_home = document.getElementById("mvnAliasJavaHome").value.trim();
+  const mvn_bin = document.getElementById("mvnAliasMvnBin").value.trim();
+  if (!name) {
+    showToast("Le nom de l'alias est obligatoire.", true);
+    return;
+  }
+  const aliases = (currentConfig.global?.maven_aliases || []).map(a => ({ ...a }));
+  const entry = { name, java_home, mvn_bin, description };
+  if (idx >= 0 && idx < aliases.length) {
+    aliases[idx] = entry;
+  } else {
+    aliases.push(entry);
+  }
+  try {
+    const data = await api("/api/config/global", {
+      method: "PUT",
+      body: JSON.stringify({ maven_aliases: aliases }),
+    });
+    currentConfig = data.config;
+    currentState = data.state;
+    renderGlobal();
+    closeMavenAliasForm();
+    showToast(idx >= 0 ? "Alias Java/Maven mis à jour." : "Alias Java/Maven ajouté.");
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+async function deleteMavenAlias(idx) {
+  const list = currentConfig.global?.maven_aliases || [];
+  const a = list[idx];
+  if (!a) return;
+  if (!confirm(`Supprimer l'alias "${a.name}" ?`)) return;
+  const aliases = list.filter((_, i) => i !== idx);
+  try {
+    const data = await api("/api/config/global", {
+      method: "PUT",
+      body: JSON.stringify({ maven_aliases: aliases }),
+    });
+    currentConfig = data.config;
+    currentState = data.state;
+    renderGlobal();
+    closeMavenAliasForm();
+    showToast("Alias Java/Maven supprimé.");
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+function resolveProjectMavenAliasForVersion(p, ver) {
+  if (!p) return "";
+  const rawRules = String(p.maven_version_rules || "");
+  if (ver && rawRules.trim()) {
+    const vLow = ver.trim().toLowerCase();
+    const vNorm = normalizeVerTag(ver);
+    for (const chunk of rawRules.split(/[\r\n,;]+/)) {
+      const part = chunk.trim();
+      const eq = part.indexOf("=");
+      if (eq <= 0) continue;
+      const pat = part.slice(0, eq).trim().toLowerCase();
+      const al = part.slice(eq + 1).trim();
+      if (!pat || !al) continue;
+      const re = new RegExp("^" + pat.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
+      if (re.test(vLow) || (vNorm && re.test(vNorm))) return al;
+    }
+  }
+  return (p.default_maven_alias || "").trim();
+}
+
+function updateModalMavenAliasHint() {
+  const hintEl = document.getElementById("mMavenAliasHint");
+  if (!hintEl) return;
+  const selVal = document.getElementById("mMavenAlias")?.value || "";
+  const id = document.getElementById("mProjId")?.value || "";
+  const p = (currentConfig.projects || []).find(x => x.id === id);
+  const ver = (document.getElementById("mCustomVersion")?.value || "").trim();
+  if (selVal === "__default__") {
+    hintEl.textContent = "Forcé : toolchain par défaut du serveur de build (aucun alias).";
+  } else if (selVal) {
+    const found = (currentConfig.global?.maven_aliases || []).find(a => a.name === selVal);
+    hintEl.textContent = found
+      ? `Forcé : ${found.name} (${found.java_home || "JAVA_HOME défaut"} · ${found.mvn_bin || "mvn"})`
+      : `Forcé : alias '${selVal}'`;
+  } else {
+    const auto = resolveProjectMavenAliasForVersion(p, ver);
+    hintEl.textContent = auto
+      ? `Auto pour ${ver || "cette version"} : ${auto}`
+      : "Auto : toolchain par défaut du serveur de build.";
+  }
+}
+
 function renderGlobal() {
   const g = currentConfig.global || {};
   renderSonarServersTable(g.sonar_servers || []);
+  renderMavenAliasesTable(g.maven_aliases || []);
   populateSonarServerSelect("projSonarServers", []);
+  populateMavenAliasSelect("projMavenAlias", "", false);
+  populateMavenAliasSelect("projMavenAlias", document.getElementById("projMavenAlias")?.value || "", false);
   document.getElementById("gSourceMode").value = g.source_mode || "dumpze";
   document.getElementById("gDumpzeScript").value = g.dumpze_script || "scripts/ze/dumpze.sh";
   document.getElementById("gZeHost").value = g.ze_sftp_host || "";
@@ -1688,6 +1974,7 @@ function resetForm() {
   document.getElementById("projEnabled").checked = true;
   document.getElementById("projAutoCi").checked = true;
   populateSonarServerSelect("projSonarServers", []);
+  populateMavenAliasSelect("projMavenAlias", "", false);
   document.getElementById("formTitle").textContent = "Ajouter un projet";
   document.getElementById("editingBadge").style.display = "none";
   document.getElementById("zePatternPreview").style.display = "none";
@@ -1731,6 +2018,8 @@ function editProject(id) {
   document.getElementById("projMinVersion").value = p.min_version || "";
   document.getElementById("projSonarKey").value = p.sonar_project_key || "";
   document.getElementById("projMavenProfiles").value = p.maven_profiles || "";
+  populateMavenAliasSelect("projMavenAlias", p.default_maven_alias || "", false);
+  document.getElementById("projMavenRules").value = p.maven_version_rules || "";
   document.getElementById("projPomSubdir").value = p.pom_subdir || "";
   document.getElementById("projTriggerToken").value = "";
   const hasTrig = Boolean(p.has_trigger_token);
@@ -1889,6 +2178,8 @@ async function saveProject(e) {
     min_version: document.getElementById("projMinVersion").value.trim(),
     sonar_project_key: document.getElementById("projSonarKey").value.trim(),
     maven_profiles: document.getElementById("projMavenProfiles").value.trim(),
+    default_maven_alias: document.getElementById("projMavenAlias")?.value.trim() || "",
+    maven_version_rules: document.getElementById("projMavenRules")?.value.trim() || "",
     pom_subdir: document.getElementById("projPomSubdir").value.trim().replace(/^\/+|\/+$/g, ""),
     gitlab_trigger_token: document.getElementById("projTriggerToken").value.trim(),
     clear_trigger_token: Boolean(document.getElementById("projClearTriggerToken")?.checked),
@@ -2304,6 +2595,7 @@ function openBuildModal(id) {
   if (mSonarDateEl) mSonarDateEl.value = "";
   document.getElementById("mPipelineMode").value = "full";
   populateSonarServerSelect("mSonarServers", p.sonar_server_ids?.length ? p.sonar_server_ids : [p.sonar_version || (currentConfig.global?.sonar_servers?.[0]?.id || "sonar-1")]);
+  populateMavenAliasSelect("mMavenAlias", "", true);
   document.getElementById("mSonarKeyOverride").value = p.sonar_project_key || "";
   document.getElementById("mSonarOverrideInfo").textContent = "Permet de cibler un autre projet/clé SonarQube sans modifier la config par défaut.";
 
@@ -2313,6 +2605,7 @@ function openBuildModal(id) {
   if (mSonarDateEl && selDump) {
     mSonarDateEl.value = extractDateFromZePath(selDump);
   }
+  updateModalMavenAliasHint();
   document.getElementById("buildModalBackdrop").style.display = "flex";
 }
 
@@ -2385,6 +2678,7 @@ function onModalDumpChange() {
   const dateEl = document.getElementById("mSonarDate");
   if (dateEl && d) dateEl.value = d;
   updateModalAlreadyScannedState();
+  updateModalMavenAliasHint();
 }
 
 function onModalVersionPick() {
@@ -2394,6 +2688,7 @@ function onModalVersionPick() {
     document.getElementById("mGitRef").value = v;
   }
   updateModalAlreadyScannedState();
+  updateModalMavenAliasHint();
 }
 
 async function submitBuildModal(e) {
@@ -2412,6 +2707,7 @@ async function submitBuildModal(e) {
   const serverIds = getSelectedValues("mSonarServers");
   const sonarKeyOverride = document.getElementById("mSonarKeyOverride").value.trim();
   const sonarProjectDate = (document.getElementById("mSonarDate")?.value || "").trim() || extractDateFromZePath(zeDump);
+  const mavenAliasOverride = document.getElementById("mMavenAlias")?.value || "";
   const batch = collectModalMatrixBatch();
 
   try {
@@ -2423,6 +2719,7 @@ async function submitBuildModal(e) {
           push_ze: pushZe,
           sonar_project_key: sonarKeyOverride,
           sonar_project_date: sonarProjectDate,
+          maven_alias: mavenAliasOverride || undefined,
           batch
         }
       : {
@@ -2435,7 +2732,8 @@ async function submitBuildModal(e) {
           ref: gitRef,
           sonar_server_ids: serverIds,
           sonar_project_key: sonarKeyOverride,
-          sonar_project_date: sonarProjectDate
+          sonar_project_date: sonarProjectDate,
+          maven_alias: mavenAliasOverride || undefined
         };
     const data = await api(`/api/projects/${encodeURIComponent(id)}/trigger-ci`, {
       method: "POST",
