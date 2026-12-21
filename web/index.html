@@ -1013,6 +1013,7 @@
           <label style="margin:0; font-size:12px; font-weight:700;">Étapes du pipeline à exécuter</label>
           <div style="display:flex; gap:5px; flex-wrap:wrap;">
             <button type="button" class="btn btn-sm" onclick="applyStepPreset('full')">Complet</button>
+            <button type="button" class="btn btn-sm" onclick="applyStepPreset('build_sonar')">Build + JaCoCo + Sonar</button>
             <button type="button" class="btn btn-sm" onclick="applyStepPreset('sonar_only')">Sonar + Rapport</button>
             <button type="button" class="btn btn-sm" onclick="applyStepPreset('upload_only')">Upload Sonar seul</button>
             <button type="button" class="btn btn-sm" onclick="applyStepPreset('report_only')">Rapport seul</button>
@@ -2462,6 +2463,7 @@ function getSelectedModalSteps() {
 function applyStepPreset(preset) {
   const map = {
     full: ["import", "build", "jacoco", "sonar", "diff", "ai_audit", "deps", "sonar_report", "mantis", "summary"],
+    build_sonar: ["build", "jacoco", "sonar"],
     sonar_only: ["sonar", "sonar_report", "mantis", "summary"],
     upload_only: ["sonar"],
     report_only: ["sonar_report", "summary"],
