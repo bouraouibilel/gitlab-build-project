@@ -428,6 +428,7 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
             proj_state["last_pipeline_at"] = sp.utc_now_iso()
             proj_state["last_pipeline_ci_project"] = ci_proj_used
             proj_state["last_pipeline_mode"] = pipeline_mode
+            proj_state["last_pipeline_version"] = eff_version or eff_ref or ""
             proj_state["last_pipeline_status"] = sp._normalize_gitlab_status(pipeline.get("status"))
             proj_state["last_pipeline_sonar_servers"] = [
                 {"id": s["id"], "name": s.get("name") or s["id"], "url": s.get("url", "")}
@@ -740,11 +741,12 @@ def collect_running_processes() -> dict[str, Any]:
                     s.get("label") for s in (st.get("last_pipeline_steps") or [])
                     if s.get("status") == "running"
                 ]
+                ver_txt = f" · v{st.get('last_pipeline_version')}" if st.get("last_pipeline_version") else ""
                 internal_tasks.append(
                     {
                         "kind": "gitlab_pipeline",
                         "target": proj_names.get(pid, pid),
-                        "step": f"Pipeline #{st.get('last_pipeline_id')} ({pstatus})",
+                        "step": f"Pipeline #{st.get('last_pipeline_id')}{ver_txt} ({pstatus})",
                         "percent": None,
                         "detail": ", ".join(running_steps) if running_steps else "En cours sur GitLab CI",
                         "url": st.get("last_pipeline_url") or "",

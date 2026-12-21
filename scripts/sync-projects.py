@@ -2690,6 +2690,7 @@ def sync_single_project(
             proj_state["last_pipeline_at"] = utc_now_iso()
             proj_state["last_pipeline_ci_project"] = ci_proj_used
             proj_state["last_pipeline_mode"] = pipeline_mode
+            proj_state["last_pipeline_version"] = ver_to_build or ref_to_use or ""
             proj_state["last_pipeline_status"] = _normalize_gitlab_status(pipeline_info.get("status"))
             proj_state["last_pipeline_sonar_servers"] = [
                 {"id": s["id"], "name": s.get("name") or s["id"], "url": s.get("url", "")}

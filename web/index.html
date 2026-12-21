@@ -1500,6 +1500,15 @@ function renderProjects() {
       ? `<div style="color:#b91c1c; font-size:11px; margin-top:2px;">${escapeHtml(st.last_error)}</div>`
       : "";
 
+    const buildVer = st.last_pipeline_version || st.last_detected_ref || "";
+    const pipeStatus = String(st.last_pipeline_status || "").toLowerCase();
+    const isPipeActive = isBusy || pipeStatus === "running" || pipeStatus === "pending";
+    const buildVerBadge = buildVer
+      ? (isPipeActive
+          ? `<span class="badge b-info" style="margin-left:5px;" title="Version actuellement en cours de build">⟳ Build : ${escapeHtml(buildVer)}</span>`
+          : `<span class="badge b-neutral" style="margin-left:5px;" title="Dernière version buildée / déclenchée">v${escapeHtml(buildVer)}</span>`)
+      : "";
+
     return `
       <tr>
         <td>
@@ -1520,7 +1529,7 @@ function renderProjects() {
         <td>${renderSonarCell(p, vc)}</td>
         <td>${renderZeProposalCell(p, vc)}</td>
         <td>
-          ${statusBadge(st)}
+          <div style="display:flex; align-items:center; flex-wrap:wrap; gap:4px;">${statusBadge(st)}${buildVerBadge}</div>
           ${renderProgressBlock(prog)}
           ${pipelineBlock}
           ${errText}
