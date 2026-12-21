@@ -824,18 +824,20 @@ def fetch_sonar_server_analysis(
                 "server_name": server_name,
                 "configured": True,
                 "exists": False,
+                "project_exists": False,
                 "sonar_url": sonar_url,
                 "project_key": project_key,
                 "last_version": None,
                 "last_date": None,
                 "versions": [],
-                "message": "Aucun build trouve dans SonarQube (nouveau projet ou analyses supprimees).",
+                "message": "Projet introuvable dans SonarQube (HTTP 404).",
             }
         return {
             "server_id": server_id,
             "server_name": server_name,
             "configured": True,
             "exists": None,
+            "project_exists": None,
             "sonar_url": sonar_url,
             "project_key": project_key,
             "last_version": None,
@@ -849,6 +851,7 @@ def fetch_sonar_server_analysis(
             "server_name": server_name,
             "configured": True,
             "exists": None,
+            "project_exists": None,
             "sonar_url": sonar_url,
             "project_key": project_key,
             "last_version": None,
@@ -883,6 +886,7 @@ def fetch_sonar_server_analysis(
         "server_name": server_name,
         "configured": True,
         "exists": bool(analyses),
+        "project_exists": True,
         "sonar_url": sonar_url,
         "project_key": project_key,
         "last_version": last_version,
@@ -891,9 +895,80 @@ def fetch_sonar_server_analysis(
         "message": (
             f"Dernier build Sonar : {last_version}"
             if last_version
-            else "Aucune analyse trouvee dans SonarQube."
+            else "Projet present dans SonarQube (aucune analyse pour le moment)."
         ),
     }
+
+
+def create_sonar_project(
+    sonar_server: dict[str, Any],
+    project_key: str,
+    project_name: str,
+    fallback_insecure: bool = False,
+) -> dict[str, Any]:
+    """Cree un projet dans SonarQube via POST /api/projects/create."""
+    server_id = sonar_server.get("id", "")
+    server_name = sonar_server.get("name") or server_id
+    sonar_url = (sonar_server.get("url") or "").strip().rstrip("/")
+    sonar_token = (sonar_server.get("token") or "").strip()
+    insecure = bool(sonar_server.get("insecure_tls", fallback_insecure))
+    clean_key = (project_key or "").strip()
+    clean_name = (project_name or clean_key).strip()
+
+    if not sonar_url or not clean_key:
+        return {
+            "ok": False,
+            "server_id": server_id,
+            "server_name": server_name,
+            "project_key": clean_key,
+            "error": "URL SonarQube ou cle projet manquante.",
+        }
+
+    endpoint = f"{sonar_url}/api/projects/create"
+    payload = urllib.parse.urlencode({"project": clean_key, "name": clean_name}).encode("utf-8")
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+    }
+    if sonar_token:
+        auth = base64.b64encode(f"{sonar_token}:".encode("utf-8")).decode("ascii")
+        headers["Authorization"] = f"Basic {auth}"
+
+    req = urllib.request.Request(endpoint, data=payload, headers=headers, method="POST")
+    ssl_ctx = ssl._create_unverified_context() if insecure else None
+
+    try:
+        with urllib.request.urlopen(req, timeout=20, context=ssl_ctx) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return {
+            "ok": True,
+            "server_id": server_id,
+            "server_name": server_name,
+            "sonar_url": sonar_url,
+            "project_key": clean_key,
+            "project_name": clean_name,
+            "project": data.get("project", {}),
+            "message": f"Projet '{clean_key}' cree avec succes sur {server_name}.",
+        }
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        return {
+            "ok": False,
+            "server_id": server_id,
+            "server_name": server_name,
+            "sonar_url": sonar_url,
+            "project_key": clean_key,
+            "error": f"Sonar HTTP {exc.code} : {body}",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "server_id": server_id,
+            "server_name": server_name,
+            "sonar_url": sonar_url,
+            "project_key": clean_key,
+            "error": f"Connexion Sonar impossible : {exc}",
+        }
 
 
 def fetch_sonar_latest_analysis(

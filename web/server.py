@@ -887,13 +887,19 @@ class AppHandler(BaseHTTPRequestHandler):
         if path == "/api/ze/dumps":
             qs = urllib.parse.parse_qs(parsed.query)
             pattern = (qs.get("pattern", [""])[0] or "").strip() or None
+            proj_ctx = (qs.get("project", [""])[0] or "").strip()
+            tag = f"[{proj_ctx}] " if proj_ctx else "[test-ze] "
             with CONFIG_LOCK:
                 cfg = sp.load_config(CONFIG_PATH)
+            eff_pattern = pattern or cfg["global"].get("ze_list_pattern") or "(defaut)"
+            sp.append_log(LOG_PATH, "STEP", f"{tag}Test listage ZE (motif={eff_pattern})...")
             try:
                 dumps = sp.list_ze_dumps(cfg["global"], pattern=pattern, ze_env_path=ZE_ENV_PATH)
                 items = [{"path": d, "version": sp.extract_version_from_ze_path(d)} for d in dumps]
+                sp.append_log(LOG_PATH, "INFO", f"{tag}Test ZE OK : {len(dumps)} livrable(s) trouve(s) pour '{eff_pattern}'.")
                 self.send_json(HTTPStatus.OK, {"dumps": dumps, "items": items})
             except Exception as exc:
+                sp.append_log(LOG_PATH, "ERROR", f"{tag}Echec test ZE ({eff_pattern}) : {exc}")
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "dumps": [], "items": []})
             return
 
@@ -1151,13 +1157,108 @@ class AppHandler(BaseHTTPRequestHandler):
             gitlab_path = (body.get("gitlab_project_path") or "").strip()
             ref = (body.get("ref") or "").strip()
             pom_subdir = (body.get("pom_subdir") or "").strip().strip("/")
+            proj_ctx = (body.get("project_name") or gitlab_path or "test-sonar").strip()
             with CONFIG_LOCK:
                 cfg = sp.load_config(CONFIG_PATH)
+            sp.append_log(
+                LOG_PATH,
+                "STEP",
+                f"[{proj_ctx}] Detection cle SonarQube depuis GitLab ({gitlab_path}, pom={pom_subdir + '/' if pom_subdir else ''}pom.xml)...",
+            )
             try:
                 key = sp.detect_sonar_key_from_gitlab(cfg["global"], gitlab_path, ref=ref, pom_subdir=pom_subdir)
+                sp.append_log(LOG_PATH, "INFO", f"[{proj_ctx}] Cle SonarQube detectee : {key}")
                 self.send_json(HTTPStatus.OK, {"sonar_project_key": key})
             except Exception as exc:
+                sp.append_log(LOG_PATH, "ERROR", f"[{proj_ctx}] Echec detection cle SonarQube ({gitlab_path}) : {exc}")
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if path == "/api/sonar/check-project":
+            sonar_key = (body.get("sonar_project_key") or "").strip()
+            server_ids = body.get("sonar_server_ids") if isinstance(body.get("sonar_server_ids"), list) else []
+            proj_ctx = (body.get("project_name") or sonar_key or "test-sonar").strip()
+            if not sonar_key:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Cle projet SonarQube requise."})
+                return
+            with CONFIG_LOCK:
+                cfg = sp.load_config(CONFIG_PATH)
+            all_servers = cfg["global"].get("sonar_servers") or []
+            if server_ids:
+                wanted = {str(x).strip() for x in server_ids if str(x).strip()}
+                targets = [s for s in all_servers if s.get("id") in wanted]
+            else:
+                targets = list(all_servers)
+            if not targets:
+                sp.append_log(LOG_PATH, "WARN", f"[{proj_ctx}] Test projet Sonar ({sonar_key}) : aucun serveur Sonar configure.")
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Aucun serveur SonarQube configure ou selectionne."})
+                return
+            sp.append_log(
+                LOG_PATH,
+                "STEP",
+                f"[{proj_ctx}] Test existence projet SonarQube '{sonar_key}' sur {len(targets)} serveur(s)...",
+            )
+            fallback_ins = bool(cfg["global"].get("gitlab_insecure_tls", False))
+            results: list[dict[str, Any]] = []
+            for srv in targets:
+                res = sp.fetch_sonar_server_analysis(srv, sonar_key, fallback_insecure=fallback_ins)
+                results.append(res)
+                s_lbl = res.get("server_name") or res.get("server_id") or "Sonar"
+                if res.get("error"):
+                    sp.append_log(LOG_PATH, "ERROR", f"[{proj_ctx}] Test Sonar [{s_lbl}] erreur : {res['error']}")
+                elif res.get("project_exists") is False:
+                    sp.append_log(LOG_PATH, "WARN", f"[{proj_ctx}] Test Sonar [{s_lbl}] : projet '{sonar_key}' introuvable (404) — creation proposee.")
+                else:
+                    ver_info = f"dernier build={res['last_version']}" if res.get("last_version") else "aucune analyse"
+                    sp.append_log(LOG_PATH, "INFO", f"[{proj_ctx}] Test Sonar [{s_lbl}] OK : projet '{sonar_key}' existe ({ver_info}).")
+            self.send_json(HTTPStatus.OK, {"project_key": sonar_key, "servers": results})
+            return
+
+        if path == "/api/sonar/create-project":
+            sonar_key = (body.get("sonar_project_key") or "").strip()
+            project_name = (body.get("project_name") or sonar_key).strip()
+            server_ids = body.get("sonar_server_ids") if isinstance(body.get("sonar_server_ids"), list) else []
+            if not sonar_key:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Cle projet SonarQube requise."})
+                return
+            with CONFIG_LOCK:
+                cfg = sp.load_config(CONFIG_PATH)
+            all_servers = cfg["global"].get("sonar_servers") or []
+            if server_ids:
+                wanted = {str(x).strip() for x in server_ids if str(x).strip()}
+                targets = [s for s in all_servers if s.get("id") in wanted]
+            else:
+                targets = list(all_servers)
+            if not targets:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Aucun serveur SonarQube cible."})
+                return
+            sp.append_log(
+                LOG_PATH,
+                "STEP",
+                f"[{project_name}] Creation projet SonarQube '{sonar_key}' sur {', '.join(s.get('id', '') for s in targets)}...",
+            )
+            fallback_ins = bool(cfg["global"].get("gitlab_insecure_tls", False))
+            results = []
+            has_err = False
+            for srv in targets:
+                res = sp.create_sonar_project(srv, sonar_key, project_name, fallback_insecure=fallback_ins)
+                results.append(res)
+                s_lbl = res.get("server_name") or res.get("server_id") or "Sonar"
+                if res.get("ok"):
+                    sp.append_log(LOG_PATH, "INFO", f"[{project_name}] Projet '{sonar_key}' cree sur Sonar [{s_lbl}].")
+                else:
+                    has_err = True
+                    sp.append_log(LOG_PATH, "ERROR", f"[{project_name}] Echec creation projet '{sonar_key}' sur Sonar [{s_lbl}] : {res.get('error')}")
+            status_code = HTTPStatus.OK if not has_err else HTTPStatus.BAD_REQUEST
+            self.send_json(
+                status_code,
+                {
+                    "project_key": sonar_key,
+                    "project_name": project_name,
+                    "results": results,
+                    "error": "; ".join(r.get("error", "") for r in results if not r.get("ok")) if has_err else "",
+                },
+            )
             return
 
         if path == "/api/check-all":

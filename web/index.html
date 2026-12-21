@@ -500,8 +500,10 @@
           <div style="display:flex; gap:6px;">
             <input type="text" id="projSonarKey" placeholder="ex: com.exemple.appli:parent">
             <button type="button" class="btn btn-sm" onclick="detectSonarKeyFromGitlab()" title="Lit groupId:artifactId dans pom.xml sur GitLab">Détecter</button>
+            <button type="button" class="btn btn-sm btn-primary" onclick="testProjectSonar()" title="Vérifie l'existence du projet dans les serveurs SonarQube sélectionnés">Tester Sonar</button>
           </div>
           <div class="help">Modifiable à tout moment ou par build via override.</div>
+          <div id="sonarProjectPreview" class="ze-preview"></div>
         </div>
         <div>
           <label for="projSonarServers">Serveur(s) SonarQube cibles</label>
@@ -1681,6 +1683,8 @@ function resetForm() {
   document.getElementById("formTitle").textContent = "Ajouter un projet";
   document.getElementById("editingBadge").style.display = "none";
   document.getElementById("zePatternPreview").style.display = "none";
+  const sonarPrev = document.getElementById("sonarProjectPreview");
+  if (sonarPrev) { sonarPrev.style.display = "none"; sonarPrev.innerHTML = ""; }
   const clearWrap = document.getElementById("projClearTriggerWrap");
   if (clearWrap) clearWrap.style.display = "none";
   const trigStatus = document.getElementById("projTriggerTokenStatus");
@@ -1748,6 +1752,7 @@ async function detectSonarKeyFromGitlab() {
   const gitlabPath = document.getElementById("projGitlabPath").value.trim();
   const ref = document.getElementById("projRef").value.trim();
   const pomSubdir = document.getElementById("projPomSubdir").value.trim();
+  const projName = document.getElementById("projName").value.trim();
   if (!gitlabPath) {
     showToast("Renseignez d'abord le chemin projet GitLab.", true);
     return;
@@ -1756,12 +1761,109 @@ async function detectSonarKeyFromGitlab() {
   try {
     const data = await api("/api/detect-sonar-key", {
       method: "POST",
-      body: JSON.stringify({ gitlab_project_path: gitlabPath, ref, pom_subdir: pomSubdir })
+      body: JSON.stringify({ gitlab_project_path: gitlabPath, ref, pom_subdir: pomSubdir, project_name: projName })
     });
     document.getElementById("projSonarKey").value = data.sonar_project_key;
     showToast(`Clé détectée : ${data.sonar_project_key}`);
+    await testProjectSonar();
   } catch (err) {
     showToast(err.message, true);
+  } finally {
+    refreshLogs();
+  }
+}
+
+async function testProjectSonar() {
+  const sonarKey = document.getElementById("projSonarKey").value.trim();
+  const projName = document.getElementById("projName").value.trim();
+  const serverIds = getSelectedValues("projSonarServers");
+  const box = document.getElementById("sonarProjectPreview");
+  if (!sonarKey) {
+    showToast("Renseignez d'abord la clé projet SonarQube (ou cliquez sur Détecter).", true);
+    return;
+  }
+  box.style.display = "block";
+  box.innerHTML = "Vérification de l'existence du projet dans SonarQube...";
+  try {
+    const data = await api("/api/sonar/check-project", {
+      method: "POST",
+      body: JSON.stringify({
+        sonar_project_key: sonarKey,
+        sonar_server_ids: serverIds,
+        project_name: projName
+      })
+    });
+    const servers = data.servers || [];
+    if (!servers.length) {
+      box.textContent = "Aucun serveur SonarQube configuré.";
+      return;
+    }
+    const missingIds = [];
+    const rowsHtml = servers.map(s => {
+      const label = escapeHtml(s.server_name || s.server_id || "Sonar");
+      const sid = escapeHtml(s.server_id || "");
+      if (s.error) {
+        return `<div style="margin:4px 0;"><span class="badge b-err">✗ ${label}</span> <span style="color:#b91c1c;">${escapeHtml(s.error)}</span></div>`;
+      }
+      if (s.project_exists === false) {
+        missingIds.push(s.server_id);
+        return `
+          <div style="margin:5px 0; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:6px 8px; background:#fffbeb; border:1px solid #fde68a; border-radius:6px;">
+            <div>
+              <span class="badge b-warn">⚠ ${label}</span>
+              <span>Projet <code>${escapeHtml(sonarKey)}</code> introuvable dans SonarQube.</span>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" onclick="createSonarProjectOnServers(['${sid}'])">+ Créer dans ${label}</button>
+          </div>
+        `;
+      }
+      const detail = s.last_version
+        ? `dernier build : <strong>${escapeHtml(s.last_version)}</strong> (${(s.versions || []).length} version(s))`
+        : "présent dans SonarQube (aucune analyse pour le moment)";
+      return `<div style="margin:4px 0;"><span class="badge b-ok">✓ ${label}</span> ${detail}</div>`;
+    }).join("");
+    const bulkBtn = missingIds.length > 1
+      ? `<div style="margin-top:8px;"><button type="button" class="btn btn-sm btn-primary" onclick='createSonarProjectOnServers(${JSON.stringify(missingIds)})'>+ Créer le projet sur les ${missingIds.length} serveurs manquants</button></div>`
+      : "";
+    box.innerHTML = rowsHtml + bulkBtn;
+  } catch (err) {
+    box.innerHTML = `<span style="color:#b91c1c;">${escapeHtml(err.message)}</span>`;
+  } finally {
+    refreshLogs();
+  }
+}
+
+async function createSonarProjectOnServers(serverIds) {
+  const sonarKey = document.getElementById("projSonarKey").value.trim();
+  const projName = document.getElementById("projName").value.trim() || sonarKey;
+  if (!sonarKey) {
+    showToast("Clé projet SonarQube manquante.", true);
+    return;
+  }
+  const displayName = prompt(
+    `Nom du projet à créer dans SonarQube (clé : ${sonarKey}) :`,
+    projName
+  );
+  if (displayName === null) return;
+  const cleanName = displayName.trim() || sonarKey;
+  showToast(`Création du projet SonarQube "${sonarKey}"...`);
+  try {
+    const data = await api("/api/sonar/create-project", {
+      method: "POST",
+      body: JSON.stringify({
+        sonar_project_key: sonarKey,
+        project_name: cleanName,
+        sonar_server_ids: serverIds
+      })
+    });
+    const okCount = (data.results || []).filter(r => r.ok).length;
+    showToast(`Projet "${sonarKey}" créé sur ${okCount} serveur(s) SonarQube.`);
+    await testProjectSonar();
+  } catch (err) {
+    showToast("Création Sonar échouée : " + err.message, true);
+    await testProjectSonar();
+  } finally {
+    refreshLogs();
   }
 }
 
@@ -2383,16 +2485,20 @@ async function testZeList() {
     }
   } catch (err) {
     box.innerHTML = `<span style="color:#b91c1c;">${escapeHtml(err.message)}</span>`;
+  } finally {
+    refreshLogs();
   }
 }
 
 async function testProjectPattern() {
   const pattern = document.getElementById("projZePattern").value.trim();
+  const projName = document.getElementById("projName").value.trim();
   const box = document.getElementById("zePatternPreview");
   box.style.display = "block";
   box.textContent = "Test du motif en cours...";
   try {
-    const data = await api(`/api/ze/dumps?pattern=${encodeURIComponent(pattern)}`);
+    const qs = `pattern=${encodeURIComponent(pattern)}` + (projName ? `&project=${encodeURIComponent(projName)}` : "");
+    const data = await api(`/api/ze/dumps?${qs}`);
     if (!data.dumps.length) {
       box.textContent = "Aucun fichier ne correspond à ce motif pour le moment.";
     } else {
@@ -2401,6 +2507,8 @@ async function testProjectPattern() {
     }
   } catch (err) {
     box.innerHTML = `<span style="color:#b91c1c;">${escapeHtml(err.message)}</span>`;
+  } finally {
+    refreshLogs();
   }
 }
 
