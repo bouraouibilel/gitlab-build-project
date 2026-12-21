@@ -1157,6 +1157,14 @@ def _emit(cb: ProgressCallback | None, step: str, percent: int, detail: str) -> 
         cb(step, percent, detail)
 
 
+def is_release_version(ver: str) -> bool:
+    """Retourne True uniquement pour les versions release numeriques (ex: 2026.1, 2026.1.0.0, v2.3.4)."""
+    s = (ver or "").strip()
+    if not s:
+        return False
+    return bool(re.match(r"^v?\d+(?:\.\d+){1,4}$", s, re.IGNORECASE))
+
+
 def check_project_versions(
     global_cfg: dict[str, Any],
     project: dict[str, Any],
@@ -1239,10 +1247,14 @@ def check_project_versions(
         if t and t not in known_git_tags:
             known_git_tags.append(t)
 
-    # Fusion des candidats : livrables ZE + tags GitLab non deja presents dans la ZE
-    ze_norm_versions = {normalize_version_tag(it["version"]) for it in ze_items if it.get("version")}
-    all_candidates: list[dict[str, Any]] = list(ze_items)
+    # Fusion des candidats pour la detection/proposition : uniquement les versions release
+    # (les tags non-release restent disponibles dans known_git_tags pour selection manuelle dans le modal)
+    release_ze_items = [it for it in ze_items if is_release_version(it.get("version") or "")]
+    ze_norm_versions = {normalize_version_tag(it["version"]) for it in release_ze_items if it.get("version")}
+    all_candidates: list[dict[str, Any]] = list(release_ze_items)
     for tag in known_git_tags:
+        if not is_release_version(tag):
+            continue
         nt = normalize_version_tag(tag)
         if nt and nt in ze_norm_versions:
             continue
