@@ -540,6 +540,7 @@ sonar_vulnerabilities_job:
       python3 "${RESOLVED_WORK_DIR}/scripts/sonar-vulnerabilities-report.py" --wait-ce --insecure --types "${SONAR_TYPES}" --coverage-threshold "${SONAR_COVERAGE_THRESHOLD}" ${HOTSPOTS_FLAG} --output-dir "${SUB_DIR}"
       if [ "${PRIMARY_COPIED}" = "false" ]; then
         cp "${SUB_DIR}"/sonar-vulnerabilities.* "${REMOTE_REPORT_DIR}/"
+        cp "${SUB_DIR}"/sonar-board* "${REMOTE_REPORT_DIR}/" 2>/dev/null || true
       fi
       EOF
         } | ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s
