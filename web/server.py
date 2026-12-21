@@ -931,18 +931,21 @@ class AppHandler(BaseHTTPRequestHandler):
                 proj_state = state.get("projects", {}).get(proj_id, {})
             pid = proj_state.get("last_pipeline_id")
             ci_proj = proj_state.get("last_pipeline_ci_project") or None
+            raw_ver = str(proj_state.get("last_pipeline_version") or proj_state.get("last_detected_ref") or "").strip()
+            ver_slug = re.sub(r"[^A-Za-z0-9_.\-]+", "_", raw_ver).strip("_")
+            ver_part = f"-{ver_slug}" if ver_slug else ""
             if not pid:
                 self.send_json(HTTPStatus.NOT_FOUND, {"error": "Aucun pipeline enregistré pour ce projet."})
                 return
             try:
                 if job_id:
                     zip_bytes = sp.download_gitlab_job_artifact_zip(cfg["global"], project, job_id, ci_project_path=ci_proj)
-                    filename = f"{slugify_id(project.get('name', proj_id))}-job-{job_id}-artifacts.zip"
+                    filename = f"{slugify_id(project.get('name', proj_id))}{ver_part}-job-{job_id}-artifacts.zip"
                 else:
                     zip_bytes, _ = sp.download_gitlab_pipeline_artifacts_bundle(
                         cfg["global"], project, pid, ci_project_path=ci_proj
                     )
-                    filename = f"{slugify_id(project.get('name', proj_id))}-pipeline-{pid}-artifacts.zip"
+                    filename = f"{slugify_id(project.get('name', proj_id))}{ver_part}-pipeline-{pid}-artifacts.zip"
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "application/zip")
                 self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
