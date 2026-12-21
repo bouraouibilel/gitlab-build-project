@@ -129,25 +129,17 @@ push_git_repo() {
     tag_count="$(git for-each-ref --format='%(refname)' refs/tags 2>/dev/null | wc -l | tr -d ' ')"
     log INFO "Contenu du depot $repo_name : ${branch_count} branche(s), ${tag_count} tag(s)."
 
-    # Nettoyage / ajout du remote cible GitLab
-    if git remote get-url gitlab-target >/dev/null 2>&1; then
-        git remote set-url gitlab-target "$target_url"
-    else
-        git remote add gitlab-target "$target_url"
-    fi
+    # Renommage de la branche par defaut en main (si applicable) puis push miroir vers GitLab
+    log INFO "Alignement de la branche par defaut sur 'main'..."
+    git branch -M main || log WARN "git branch -M main ignore (HEAD detache ou branche par defaut inexistante)."
 
-    local push_flags=()
-    if [[ "$ALLOW_FORCE_PUSH" == "true" ]]; then
-        push_flags+=(--force)
-    fi
+    log INFO "Push miroir vers $target_url ..."
+    git push --mirror "$target_url"
 
-    # Push de toutes les branches locales presentes dans le depot TMA
-    log INFO "Push des branches vers $target_url ..."
-    git push ${push_flags[@]+"${push_flags[@]}"} gitlab-target --all
-
-    # Push de tous les tags presents dans le depot TMA
-    log INFO "Push des tags vers $target_url ..."
-    git push ${push_flags[@]+"${push_flags[@]}"} gitlab-target --tags
+    # Amelioration future (si GitLab rejette --mirror a cause des refs internes
+    # refs/pipelines/* ou refs/merge-requests/*) :
+    # git push --force --prune "$target_url" 'refs/heads/*:refs/heads/*'
+    # git push --force --prune "$target_url" 'refs/tags/*:refs/tags/*'
 
     popd >/dev/null
     log INFO "Push termine pour $repo_name."
