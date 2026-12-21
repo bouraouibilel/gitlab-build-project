@@ -313,7 +313,7 @@ case "$ACTION" in
     cd "$PROJET_MVN_DIR"
 
     LOG_FILE="$PROJET_BASE_PATH/maven_compile_${TAG_VERSION}.log"
-    TEST_ARGS=(-Dtest=n -DfailIfNoTests=false -Dmaven.test.failure.ignore=true)
+    TEST_ARGS=(-DfailIfNoTests=false -Dmaven.test.failure.ignore=true)
     if [ "${SKIP_TESTS}" = "true" ]; then
         TEST_ARGS=(-DskipTests=true)
     fi
