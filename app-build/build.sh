@@ -39,7 +39,9 @@ fi
 projectName="${SONAR_PROJECT_NAME:-$APP_NAME}"
 BUILD_WORK_ROOT="${BUILD_WORK_ROOT:-/opt/gitdata/tma-synch}"
 PROJET_BASE_PATH="${BUILD_WORK_DIR:-${BUILD_WORK_ROOT}/${APP_NAME}}"
-PROJET_DIR="${APP_NAME}-${TAG_VERSION}"
+SAFE_TAG_VERSION="$(printf '%s' "$TAG_VERSION" | tr '/ ' '__')"
+CLONE_REF="${GIT_REF:-$TAG_VERSION}"
+PROJET_DIR="${APP_NAME}-${SAFE_TAG_VERSION}"
 PROJET_GIT_PATH="${PROJET_BASE_PATH}/${PROJET_DIR}"
 JAVA_TMP_DIR="${JAVA_TMP_DIR:-/opt/gitdata/java_tmp}"
 KEEP_RECENT_BUILDS="${KEEP_RECENT_BUILDS:-5}"
@@ -98,7 +100,7 @@ mkdir -p "$PROJET_BASE_PATH"
 cd "$PROJET_BASE_PATH"
 
 # Verrou par application + version pour eviter les collisions de builds paralleles
-LOCK_FILE="${PROJET_BASE_PATH}/.${APP_NAME}-${TAG_VERSION}.lock"
+LOCK_FILE="${PROJET_BASE_PATH}/.${APP_NAME}-${SAFE_TAG_VERSION}.lock"
 if command -v flock >/dev/null 2>&1; then
     exec 9>"$LOCK_FILE"
     flock -w 300 9 || { echo "Erreur : Timeout attente verrou $LOCK_FILE"; exit 1; }
@@ -291,19 +293,19 @@ case "$ACTION" in
     cleanup_old_builds
     rm -rf "$PROJET_DIR"
 
-    log_step "[2/4] Clonage du depot Git sur la version cible '$TAG_VERSION' : $GIT_REPO_URL -> $PROJET_BASE_PATH/$PROJET_DIR ..."
-    if git clone --branch "$TAG_VERSION" --single-branch "$GIT_REPO_URL" "$PROJET_DIR" 2>/dev/null; then
+    log_step "[2/4] Clonage du depot Git sur la ref/branche cible '${CLONE_REF}' : $GIT_REPO_URL -> $PROJET_BASE_PATH/$PROJET_DIR ..."
+    if git clone --branch "$CLONE_REF" --single-branch "$GIT_REPO_URL" "$PROJET_DIR" 2>/dev/null; then
         cd "$PROJET_DIR"
-        log_step "[3/4] Clone direct sur la ref/tag '$TAG_VERSION' reussi ($(git rev-parse --short HEAD))."
-    elif git clone --branch "v${TAG_VERSION}" --single-branch "$GIT_REPO_URL" "$PROJET_DIR" 2>/dev/null; then
+        log_step "[3/4] Clone direct sur la ref/branche '${CLONE_REF}' reussi ($(git rev-parse --short HEAD))."
+    elif git clone --branch "v${CLONE_REF}" --single-branch "$GIT_REPO_URL" "$PROJET_DIR" 2>/dev/null; then
         cd "$PROJET_DIR"
-        log_step "[3/4] Clone direct sur le tag 'v${TAG_VERSION}' reussi ($(git rev-parse --short HEAD))."
+        log_step "[3/4] Clone direct sur le tag 'v${CLONE_REF}' reussi ($(git rev-parse --short HEAD))."
     else
-        log_step "[2/4] Clone direct non applicable, clonage complet puis checkout de '$TAG_VERSION'..."
+        log_step "[2/4] Clone direct non applicable, clonage complet puis checkout de '${CLONE_REF}'..."
         git clone "$GIT_REPO_URL" "$PROJET_DIR" || handle_failure ""
         cd "$PROJET_DIR"
-        log_step "[3/4] Checkout de la ref/tag $TAG_VERSION..."
-        git checkout -f "$TAG_VERSION" || git checkout -f "v${TAG_VERSION}" || handle_failure ""
+        log_step "[3/4] Checkout de la ref/branche ${CLONE_REF}..."
+        git checkout -f "$CLONE_REF" || git checkout -f "origin/${CLONE_REF}" || git checkout -f "v${CLONE_REF}" || handle_failure ""
     fi
     CURRENT_DESC="$(git describe --tags --exact-match 2>/dev/null || git rev-parse --short HEAD)"
     log_step "Version checkoutee active : ${CURRENT_DESC} (dossier : ${PROJET_BASE_PATH}/${PROJET_DIR})"
@@ -312,7 +314,7 @@ case "$ACTION" in
     set_profile_args
     cd "$PROJET_MVN_DIR"
 
-    LOG_FILE="$PROJET_BASE_PATH/maven_compile_${TAG_VERSION}.log"
+    LOG_FILE="$PROJET_BASE_PATH/maven_compile_${SAFE_TAG_VERSION}.log"
     TEST_ARGS=(-DfailIfNoTests=false -Dmaven.test.failure.ignore=true)
     if [ "${SKIP_TESTS}" = "true" ]; then
         TEST_ARGS=(-DskipTests=true)
@@ -344,7 +346,7 @@ case "$ACTION" in
     set_profile_args
     cd "$PROJET_MVN_DIR"
 
-    LOG_FILE="$PROJET_BASE_PATH/maven_test_jacoco_${TAG_VERSION}.log"
+    LOG_FILE="$PROJET_BASE_PATH/maven_test_jacoco_${SAFE_TAG_VERSION}.log"
     JACOCO_TEST_ARGS=(-Dmaven.test.failure.ignore=true)
     if [ "${SKIP_TESTS}" = "true" ]; then
         JACOCO_TEST_ARGS=(-DskipTests=true)
@@ -398,7 +400,7 @@ case "$ACTION" in
     fi
 
     cd "$PROJET_MVN_DIR"
-    LOG_FILE="$PROJET_BASE_PATH/maven_sonar_only_${CIBLE}_${TAG_VERSION}.log"
+    LOG_FILE="$PROJET_BASE_PATH/maven_sonar_only_${CIBLE}_${SAFE_TAG_VERSION}.log"
 
     mvn_m3_1 -e \
       ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} \

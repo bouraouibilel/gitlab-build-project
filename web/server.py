@@ -958,6 +958,22 @@ class AppHandler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
 
+        if path.startswith("/api/projects/") and path.endswith("/branches"):
+            proj_id = urllib.parse.unquote(path[len("/api/projects/") : -len("/branches")])
+            with CONFIG_LOCK:
+                cfg = sp.load_config(CONFIG_PATH)
+                project = next((p for p in cfg["projects"] if p.get("id") == proj_id), None)
+            if not project:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "Projet introuvable"})
+                return
+            try:
+                branches = sp.fetch_gitlab_repo_branches(cfg["global"], project)
+                update_project_state_atomic(proj_id, lambda ps: ps.__setitem__("known_git_branches", branches))
+                self.send_json(HTTPStatus.OK, {"branches": branches})
+            except Exception as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "branches": []})
+            return
+
         if path.startswith("/api/projects/") and path.endswith("/artifacts"):
             proj_id = urllib.parse.unquote(path[len("/api/projects/") : -len("/artifacts")])
             with CONFIG_LOCK:

@@ -36,6 +36,9 @@ variables:
   BUILD_VERSION:
     value: "20271.1.0"
     description: "Numéro de version/tag à builder (ou laissé vide pour utiliser $CI_COMMIT_TAG / $CI_COMMIT_REF_NAME)"
+  GIT_REF:
+    value: ""
+    description: "Branche ou tag Git exact à cloner (ex: fix/mon-correctif ; vide = BUILD_VERSION)"
   ZE_DUMP_PATH:
     value: ""
     description: "Chemin du dump .zip sur la ZE à importer sur GitLab si la version n'y existe pas encore"
@@ -315,6 +318,7 @@ build_job:
         emit_env BUILD_MVN_BIN "${BUILD_MVN_BIN:-}"
         emit_env POM_SUBDIR "${POM_SUBDIR}"
         emit_env TARGET_VERSION "${TARGET_VERSION}"
+        emit_env GIT_REF "${GIT_REF:-}"
         emit_env SONAR_VERSION "${SONAR_VERSION}"
         cat <<'EOF'
       set -euo pipefail
@@ -348,6 +352,7 @@ jacoco_job:
         emit_env BUILD_MVN_BIN "${BUILD_MVN_BIN:-}"
         emit_env POM_SUBDIR "${POM_SUBDIR}"
         emit_env TARGET_VERSION "${TARGET_VERSION}"
+        emit_env GIT_REF "${GIT_REF:-}"
         emit_env SONAR_VERSION "${SONAR_VERSION}"
         cat <<'EOF'
       set -euo pipefail

@@ -809,6 +809,72 @@ def fetch_gitlab_repo_tags(
     return tags
 
 
+def fetch_gitlab_repo_branches(
+    global_cfg: dict[str, Any],
+    project: dict[str, Any],
+    max_pages: int = 3,
+) -> list[dict[str, Any]]:
+    """
+    Liste les branches Git du depot projet via l'API GitLab (avec date du dernier commit).
+    Gere le fallback par ID numerique si le reverse-proxy (Nginx) decode %2F.
+    """
+    gitlab_url = (global_cfg.get("gitlab_url") or "").strip().rstrip("/")
+    api_token = (global_cfg.get("gitlab_api_token") or "").strip()
+    gitlab_path = (project.get("gitlab_project_path") or "").strip()
+    if not gitlab_url or not gitlab_path or not api_token:
+        return []
+
+    def _fetch_for_ref(proj_ref: str) -> list[dict[str, Any]]:
+        branches: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for page in range(1, max_pages + 1):
+            url = f"{gitlab_url}/api/v4/projects/{proj_ref}/repository/branches?per_page=100&page={page}"
+            data = _gitlab_api_get(global_cfg, url, expect_json=True)
+            if not isinstance(data, list) or not data:
+                break
+            for entry in data:
+                name = str(entry.get("name") or "").strip()
+                if not name or name in seen:
+                    continue
+                seen.add(name)
+                commit = entry.get("commit") if isinstance(entry.get("commit"), dict) else {}
+                raw_dt = str(
+                    commit.get("committed_date")
+                    or commit.get("authored_date")
+                    or commit.get("created_at")
+                    or ""
+                ).strip()
+                dt = raw_dt[:10] if (len(raw_dt) >= 10 and re.match(r"^\d{4}-\d{2}-\d{2}", raw_dt)) else ""
+                branches.append({
+                    "name": name,
+                    "date": dt,
+                    "default": bool(entry.get("default", False)),
+                })
+            if len(data) < 100:
+                break
+        return branches
+
+    encoded = urllib.parse.quote(gitlab_path, safe="")
+    try:
+        return _fetch_for_ref(encoded)
+    except Exception as exc:
+        if "/" in gitlab_path and "404" in str(exc):
+            base_name = gitlab_path.rstrip("/").split("/")[-1]
+            search_url = f"{gitlab_url}/api/v4/projects?search={urllib.parse.quote(base_name)}&per_page=50"
+            matches = _gitlab_api_get(global_cfg, search_url, expect_json=True)
+            resolved_id = None
+            if isinstance(matches, list):
+                low_target = gitlab_path.strip("/").lower()
+                for m in matches:
+                    if str(m.get("path_with_namespace") or "").strip("/").lower() == low_target:
+                        resolved_id = str(m.get("id"))
+                        break
+            if not resolved_id:
+                raise
+            return _fetch_for_ref(resolved_id)
+        raise
+
+
 def _match_sonar_server_id(candidate: str, servers: list[dict[str, Any]]) -> dict[str, Any] | None:
     c = candidate.strip()
     if not c:
@@ -1844,6 +1910,7 @@ def trigger_gitlab_pipeline(
     ci_vars: dict[str, str] = {
         "APP_NAME": project.get("name", ""),
         "BUILD_VERSION": build_version,
+        "GIT_REF": app_ref,
         "SONAR_VERSION": primary_sonar_id,
         "SONAR_TARGETS": sonar_targets,
         "PIPELINE_MODE": effective_mode,

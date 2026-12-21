@@ -1009,6 +1009,27 @@
       </div>
 
       <div style="margin-bottom:12px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; background:#f8fafc;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+          <label for="mBranchSelect" style="margin:0; font-size:12px; font-weight:700;">Branche GitLab (tester un fix ou une branche précise)</label>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span class="help" id="mBranchCount" style="margin:0;"></span>
+            <button type="button" class="btn btn-sm" onclick="refreshModalBranches()">↻ Charger branches</button>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div>
+            <input type="text" id="mBranchFilter" placeholder="Filtrer les branches (ex: fix, hotfix, 2026)..." style="padding:6px 9px; font-size:12.5px;" oninput="filterModalBranches()">
+          </div>
+          <div>
+            <select id="mBranchSelect" onchange="onModalBranchPick()" style="padding:6px 9px; font-size:12.5px;">
+              <option value="">-- Sélectionner une branche GitLab --</option>
+            </select>
+          </div>
+        </div>
+        <div class="help" style="margin-top:4px;">Sélectionner une branche remplit automatiquement <code>ref</code>, <code>BUILD_VERSION</code> et la date du dernier commit (sans import ZE).</div>
+      </div>
+
+      <div style="margin-bottom:12px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; background:#f8fafc;">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
           <label style="margin:0; font-size:12px; font-weight:700;">Étapes du pipeline à exécuter</label>
           <div style="display:flex; gap:5px; flex-wrap:wrap;">
@@ -1104,6 +1125,7 @@ let userEditedRepo = false;
 let currentModalVc = {};
 let currentModalProject = null;
 let currentModalState = {};
+let currentModalBranches = [];
 let lastLogLines = [];
 
 function renderLogLines(lines) {
@@ -2770,6 +2792,11 @@ function openBuildModal(id) {
   if (minIn) minIn.value = "";
 
   populateModalSelects(p, st, vc);
+  currentModalBranches = st.known_git_branches || [];
+  const bf = document.getElementById("mBranchFilter");
+  if (bf) bf.value = "";
+  filterModalBranches();
+  refreshModalBranches(true);
   applyStepPreset("full");
   const pushZeChecked = Boolean(document.getElementById("mPushZe")?.checked);
   const selDump = document.getElementById("mZeDump").value;
@@ -2856,6 +2883,58 @@ function onModalDumpChange() {
   const d = (pushChecked && sel.value ? extractDateFromZePath(sel.value) : "") || getTagDateForVersion(v);
   const dateEl = document.getElementById("mSonarDate");
   if (dateEl) dateEl.value = d;
+  updateModalAlreadyScannedState();
+  updateModalMavenAliasHint();
+}
+
+function filterModalBranches() {
+  const q = (document.getElementById("mBranchFilter")?.value || "").trim().toLowerCase();
+  const sel = document.getElementById("mBranchSelect");
+  const cnt = document.getElementById("mBranchCount");
+  if (!sel) return;
+  const list = currentModalBranches || [];
+  const filtered = q ? list.filter(b => (b.name || "").toLowerCase().includes(q)) : list;
+  if (cnt) cnt.textContent = list.length ? `${filtered.length} / ${list.length} branche(s)` : "";
+  sel.innerHTML = `<option value="">-- Sélectionner une branche GitLab --</option>` +
+    filtered.map(b => {
+      const defTag = b.default ? " [défaut]" : "";
+      const dtTag = b.date ? ` (${b.date})` : "";
+      return `<option value="${escapeHtml(b.name)}" data-date="${escapeHtml(b.date || "")}">${escapeHtml(b.name)}${defTag}${escapeHtml(dtTag)}</option>`;
+    }).join("");
+}
+
+async function refreshModalBranches(silent = false) {
+  const id = document.getElementById("mProjId")?.value;
+  if (!id) return;
+  const cnt = document.getElementById("mBranchCount");
+  if (cnt && !silent) cnt.textContent = "Chargement...";
+  try {
+    const data = await api(`/api/projects/${encodeURIComponent(id)}/branches`);
+    currentModalBranches = data.branches || [];
+    if (currentState[id]) currentState[id].known_git_branches = currentModalBranches;
+    filterModalBranches();
+    if (!silent) showToast(`${currentModalBranches.length} branche(s) GitLab chargée(s).`);
+  } catch (err) {
+    if (!silent) showToast("Erreur chargement branches : " + err.message, true);
+  }
+}
+
+function onModalBranchPick() {
+  const sel = document.getElementById("mBranchSelect");
+  if (!sel || !sel.value) return;
+  const branchName = sel.value;
+  const opt = sel.options[sel.selectedIndex];
+  const dt = opt?.getAttribute("data-date") || "";
+  document.getElementById("mGitRef").value = branchName;
+  document.getElementById("mCustomVersion").value = branchName.replace(/\//g, "-");
+  const pushCheck = document.getElementById("mPushZe");
+  const dumpSel = document.getElementById("mZeDump");
+  if (pushCheck) pushCheck.checked = false;
+  if (dumpSel) dumpSel.disabled = true;
+  const dateEl = document.getElementById("mSonarDate");
+  if (dateEl) dateEl.value = dt;
+  const verSel = document.getElementById("mVersionSelect");
+  if (verSel) verSel.value = "";
   updateModalAlreadyScannedState();
   updateModalMavenAliasHint();
 }
