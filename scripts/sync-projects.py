@@ -727,23 +727,24 @@ def detect_sonar_key_from_gitlab(
     return key
 
 
-def fetch_gitlab_repo_tags(
+def fetch_gitlab_repo_tags_with_dates(
     global_cfg: dict[str, Any],
     project: dict[str, Any],
     max_pages: int = 3,
-) -> list[str]:
+) -> tuple[list[str], dict[str, str]]:
     """
-    Liste les tags Git du depot projet directement via l'API GitLab.
+    Liste les tags Git du depot projet et leurs dates (YYYY-MM-DD) directement via l'API GitLab.
     Gere automatiquement le fallback par ID numerique si le reverse-proxy (Nginx) decode %2F.
     """
     gitlab_url = (global_cfg.get("gitlab_url") or "").strip().rstrip("/")
     api_token = (global_cfg.get("gitlab_api_token") or "").strip()
     gitlab_path = (project.get("gitlab_project_path") or "").strip()
     if not gitlab_url or not gitlab_path or not api_token:
-        return []
+        return [], {}
 
-    def _fetch_for_ref(proj_ref: str) -> list[str]:
+    def _fetch_for_ref(proj_ref: str) -> tuple[list[str], dict[str, str]]:
         tags: list[str] = []
+        tag_dates: dict[str, str] = {}
         for page in range(1, max_pages + 1):
             url = f"{gitlab_url}/api/v4/projects/{proj_ref}/repository/tags?per_page=100&page={page}"
             data = _gitlab_api_get(global_cfg, url, expect_json=True)
@@ -751,15 +752,26 @@ def fetch_gitlab_repo_tags(
                 break
             for entry in data:
                 name = str(entry.get("name") or "").strip()
-                if name and name not in tags:
+                if not name:
+                    continue
+                if name not in tags:
                     tags.append(name)
+                commit = entry.get("commit") if isinstance(entry.get("commit"), dict) else {}
+                raw_dt = str(
+                    commit.get("committed_date")
+                    or commit.get("authored_date")
+                    or commit.get("created_at")
+                    or ""
+                ).strip()
+                if len(raw_dt) >= 10 and re.match(r"^\d{4}-\d{2}-\d{2}", raw_dt):
+                    tag_dates[name] = raw_dt[:10]
             if len(data) < 100:
                 break
-        return tags
+        return tags, tag_dates
 
     encoded = urllib.parse.quote(gitlab_path, safe="")
     try:
-        raw_tags = _fetch_for_ref(encoded)
+        raw_tags, raw_dates = _fetch_for_ref(encoded)
     except Exception as exc:
         # Fallback si Nginx decode %2F -> recherche par nom pour resoudre l'ID numerique
         if "/" in gitlab_path and "404" in str(exc):
@@ -775,7 +787,7 @@ def fetch_gitlab_repo_tags(
                         break
             if not resolved_id:
                 raise
-            raw_tags = _fetch_for_ref(resolved_id)
+            raw_tags, raw_dates = _fetch_for_ref(resolved_id)
         else:
             raise
 
@@ -784,7 +796,17 @@ def fetch_gitlab_repo_tags(
     excl_words = [w.strip().lower() for w in excl_raw.split(",") if w.strip()]
     if excl_words:
         raw_tags = [t for t in raw_tags if not any(w in t.lower() for w in excl_words)]
-    return raw_tags
+        raw_dates = {t: d for t, d in raw_dates.items() if t in raw_tags}
+    return raw_tags, raw_dates
+
+
+def fetch_gitlab_repo_tags(
+    global_cfg: dict[str, Any],
+    project: dict[str, Any],
+    max_pages: int = 3,
+) -> list[str]:
+    tags, _ = fetch_gitlab_repo_tags_with_dates(global_cfg, project, max_pages=max_pages)
+    return tags
 
 
 def _match_sonar_server_id(candidate: str, servers: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -1136,11 +1158,12 @@ def check_project_versions(
     if state:
         cached_tags = list(state.get("projects", {}).get(proj_id, {}).get("known_git_tags", []) or [])
     gitlab_tags: list[str] = []
+    git_tag_dates: dict[str, str] = {}
     if project.get("gitlab_project_path") and global_cfg.get("gitlab_url") and global_cfg.get("gitlab_api_token"):
         append_log(log_path, "STEP", f"[{proj_name}] [ETAPE 3/4] Recuperation des tags GitLab ({project.get('gitlab_project_path')})...")
         _emit(progress_cb, "Étape 3/4 · Tags GitLab", 65, "Interrogation des tags GitLab...")
         try:
-            gitlab_tags = fetch_gitlab_repo_tags(global_cfg, project)
+            gitlab_tags, git_tag_dates = fetch_gitlab_repo_tags_with_dates(global_cfg, project)
             append_log(log_path, "INFO", f"[{proj_name}] {len(gitlab_tags)} tag(s) GitLab detecte(s).")
         except Exception as exc:
             append_log(log_path, "WARN", f"[{proj_name}] Impossible de lister les tags GitLab : {exc}")
@@ -1332,6 +1355,7 @@ def check_project_versions(
         "suggested_source": suggested_source,
         "suggested_server_ids": suggested_server_ids,
         "known_git_tags": known_git_tags,
+        "known_git_tag_dates": git_tag_dates,
     }
 
     if state is not None:

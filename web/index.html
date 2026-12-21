@@ -2341,6 +2341,18 @@ function extractDateFromZePath(zePath) {
   return "";
 }
 
+function getTagDateForVersion(ver) {
+  const dates = currentModalVc?.known_git_tag_dates || {};
+  const v = (ver || "").trim();
+  if (!v) return "";
+  if (dates[v]) return dates[v];
+  const nv = normalizeVerTag(v);
+  for (const [k, d] of Object.entries(dates)) {
+    if (d && normalizeVerTag(k) === nv) return d;
+  }
+  return "";
+}
+
 function getSelectedModalSteps() {
   return Array.from(document.querySelectorAll("#mStepsChecklist .m-step-cb:checked")).map(cb => cb.value);
 }
@@ -2525,7 +2537,9 @@ function updateModalMatrixSummary() {
     submitBtn.disabled = false;
     submitBtn.textContent = `Lancer la sélection (${batch.length} version${batch.length > 1 ? "s" : ""})`;
     if (dateEl) {
-      dateEl.value = (batch.length === 1 && batch[0].ze_dump) ? extractDateFromZePath(batch[0].ze_dump) : "";
+      dateEl.value = batch.length === 1
+        ? ((batch[0].ze_dump ? extractDateFromZePath(batch[0].ze_dump) : "") || getTagDateForVersion(batch[0].build_version))
+        : "";
     }
   } else {
     summaryEl.textContent = "Cochez les versions à builder par serveur ci-dessus (ou utilisez la sélection manuelle ci-dessous).";
@@ -2608,8 +2622,9 @@ function openBuildModal(id) {
   applyStepPreset("full");
   const pushZeChecked = Boolean(document.getElementById("mPushZe")?.checked);
   const selDump = document.getElementById("mZeDump").value;
+  const curVer = document.getElementById("mCustomVersion").value.trim();
   if (mSonarDateEl) {
-    mSonarDateEl.value = (pushZeChecked && selDump) ? extractDateFromZePath(selDump) : "";
+    mSonarDateEl.value = (pushZeChecked && selDump ? extractDateFromZePath(selDump) : "") || getTagDateForVersion(curVer);
   }
   updateModalMavenAliasHint();
   document.getElementById("buildModalBackdrop").style.display = "flex";
@@ -2672,8 +2687,9 @@ function toggleModalZeSelect() {
   const dumpSel = document.getElementById("mZeDump");
   dumpSel.disabled = !checked;
   const dateEl = document.getElementById("mSonarDate");
+  const curVer = document.getElementById("mCustomVersion")?.value.trim() || "";
   if (dateEl) {
-    dateEl.value = (checked && dumpSel.value) ? extractDateFromZePath(dumpSel.value) : "";
+    dateEl.value = (checked && dumpSel.value ? extractDateFromZePath(dumpSel.value) : "") || getTagDateForVersion(curVer);
   }
 }
 
@@ -2686,7 +2702,7 @@ function onModalDumpChange() {
     document.getElementById("mGitRef").value = v;
   }
   const pushChecked = Boolean(document.getElementById("mPushZe")?.checked);
-  const d = (pushChecked && sel.value) ? extractDateFromZePath(sel.value) : "";
+  const d = (pushChecked && sel.value ? extractDateFromZePath(sel.value) : "") || getTagDateForVersion(v);
   const dateEl = document.getElementById("mSonarDate");
   if (dateEl) dateEl.value = d;
   updateModalAlreadyScannedState();
@@ -2699,7 +2715,7 @@ function onModalVersionPick() {
   if (v) {
     document.getElementById("mCustomVersion").value = v;
     document.getElementById("mGitRef").value = v;
-    // Verifier si cette version correspond a un dump ZE ; sinon decocher ZE et vider la date ZE
+    // Verifier si cette version correspond a un dump ZE ; sinon decocher ZE et utiliser la date du tag GitLab
     const dumpSel = document.getElementById("mZeDump");
     const pushCheck = document.getElementById("mPushZe");
     const nv = normalizeVerTag(v);
@@ -2717,11 +2733,11 @@ function onModalVersionPick() {
       dumpSel.value = matchedDump;
       if (pushCheck) pushCheck.checked = true;
       dumpSel.disabled = false;
-      if (dateEl) dateEl.value = extractDateFromZePath(matchedDump);
+      if (dateEl) dateEl.value = extractDateFromZePath(matchedDump) || getTagDateForVersion(v);
     } else {
       if (pushCheck) pushCheck.checked = false;
       if (dumpSel) dumpSel.disabled = true;
-      if (dateEl) dateEl.value = "";
+      if (dateEl) dateEl.value = getTagDateForVersion(v);
     }
   } else if (dateEl) {
     dateEl.value = "";
