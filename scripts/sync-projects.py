@@ -727,6 +727,66 @@ def detect_sonar_key_from_gitlab(
     return key
 
 
+def fetch_gitlab_repo_tags(
+    global_cfg: dict[str, Any],
+    project: dict[str, Any],
+    max_pages: int = 3,
+) -> list[str]:
+    """
+    Liste les tags Git du depot projet directement via l'API GitLab.
+    Gere automatiquement le fallback par ID numerique si le reverse-proxy (Nginx) decode %2F.
+    """
+    gitlab_url = (global_cfg.get("gitlab_url") or "").strip().rstrip("/")
+    api_token = (global_cfg.get("gitlab_api_token") or "").strip()
+    gitlab_path = (project.get("gitlab_project_path") or "").strip()
+    if not gitlab_url or not gitlab_path or not api_token:
+        return []
+
+    def _fetch_for_ref(proj_ref: str) -> list[str]:
+        tags: list[str] = []
+        for page in range(1, max_pages + 1):
+            url = f"{gitlab_url}/api/v4/projects/{proj_ref}/repository/tags?per_page=100&page={page}"
+            data = _gitlab_api_get(global_cfg, url, expect_json=True)
+            if not isinstance(data, list) or not data:
+                break
+            for entry in data:
+                name = str(entry.get("name") or "").strip()
+                if name and name not in tags:
+                    tags.append(name)
+            if len(data) < 100:
+                break
+        return tags
+
+    encoded = urllib.parse.quote(gitlab_path, safe="")
+    try:
+        raw_tags = _fetch_for_ref(encoded)
+    except Exception as exc:
+        # Fallback si Nginx decode %2F -> recherche par nom pour resoudre l'ID numerique
+        if "/" in gitlab_path and "404" in str(exc):
+            base_name = gitlab_path.rstrip("/").split("/")[-1]
+            search_url = f"{gitlab_url}/api/v4/projects?search={urllib.parse.quote(base_name)}&per_page=50"
+            matches = _gitlab_api_get(global_cfg, search_url, expect_json=True)
+            resolved_id = None
+            if isinstance(matches, list):
+                low_target = gitlab_path.strip("/").lower()
+                for m in matches:
+                    if str(m.get("path_with_namespace") or "").strip("/").lower() == low_target:
+                        resolved_id = str(m.get("id"))
+                        break
+            if not resolved_id:
+                raise
+            raw_tags = _fetch_for_ref(resolved_id)
+        else:
+            raise
+
+    # Exclure les tags provisoires selon les mots-cles globaux (ex: provisoire,prov)
+    excl_raw = str(global_cfg.get("ze_exclude_keywords") or "").strip()
+    excl_words = [w.strip().lower() for w in excl_raw.split(",") if w.strip()]
+    if excl_words:
+        raw_tags = [t for t in raw_tags if not any(w in t.lower() for w in excl_words)]
+    return raw_tags
+
+
 def _match_sonar_server_id(candidate: str, servers: list[dict[str, Any]]) -> dict[str, Any] | None:
     c = candidate.strip()
     if not c:
@@ -1023,8 +1083,8 @@ def check_project_versions(
 ) -> dict[str, Any]:
     proj_id = project["id"]
     proj_name = project.get("name", proj_id)
-    append_log(log_path, "STEP", f"[{proj_name}] [ETAPE 1/3] Interrogation des serveurs SonarQube...")
-    _emit(progress_cb, "Étape 1/3 · SonarQube", 20, "Interrogation des serveurs SonarQube...")
+    append_log(log_path, "STEP", f"[{proj_name}] [ETAPE 1/4] Interrogation des serveurs SonarQube...")
+    _emit(progress_cb, "Étape 1/4 · SonarQube", 15, "Interrogation des serveurs SonarQube...")
     sonar_info = fetch_sonar_latest_analysis(
         global_cfg,
         project,
@@ -1050,8 +1110,8 @@ def check_project_versions(
     ze_items: list[dict[str, Any]] = []
     ze_error = None
     if ze_pattern:
-        append_log(log_path, "STEP", f"[{proj_name}] [ETAPE 2/3] Listage des livrables ZE ({ze_pattern})...")
-        _emit(progress_cb, "Étape 2/3 · Listage ZE", 55, f"Analyse de l'arborescence ZE ({ze_pattern})...")
+        append_log(log_path, "STEP", f"[{proj_name}] [ETAPE 2/4] Listage des livrables ZE ({ze_pattern})...")
+        _emit(progress_cb, "Étape 2/4 · Listage ZE", 40, f"Analyse de l'arborescence ZE ({ze_pattern})...")
         try:
             dumps = list_ze_dumps(
                 global_cfg,
@@ -1061,7 +1121,7 @@ def check_project_versions(
             )
             for dump_path in dumps:
                 ver = extract_version_from_ze_path(dump_path)
-                ze_items.append({"path": dump_path, "version": ver})
+                ze_items.append({"path": dump_path, "version": ver, "source": "ze"})
             ze_items.sort(
                 key=lambda item: (parse_version_key(item["version"]), item["path"]),
                 reverse=True,
@@ -1071,16 +1131,44 @@ def check_project_versions(
             ze_error = str(exc)
             append_log(log_path, "ERROR", f"[{proj_name}] Echec listage ZE : {ze_error}")
 
-    append_log(log_path, "STEP", f"[{proj_name}] [ETAPE 3/3] Comparaison par serveur Sonar vs ZE (ordre croissant)...")
-    _emit(progress_cb, "Étape 3/3 · Comparaison", 85, "Comparaison des versions par serveur SonarQube...")
+    # Etape 3/4 : Recuperation des tags GitLab (permet de lister toutes les versions/tags meme si absents de la ZE)
+    cached_tags: list[str] = []
+    if state:
+        cached_tags = list(state.get("projects", {}).get(proj_id, {}).get("known_git_tags", []) or [])
+    gitlab_tags: list[str] = []
+    if project.get("gitlab_project_path") and global_cfg.get("gitlab_url") and global_cfg.get("gitlab_api_token"):
+        append_log(log_path, "STEP", f"[{proj_name}] [ETAPE 3/4] Recuperation des tags GitLab ({project.get('gitlab_project_path')})...")
+        _emit(progress_cb, "Étape 3/4 · Tags GitLab", 65, "Interrogation des tags GitLab...")
+        try:
+            gitlab_tags = fetch_gitlab_repo_tags(global_cfg, project)
+            append_log(log_path, "INFO", f"[{proj_name}] {len(gitlab_tags)} tag(s) GitLab detecte(s).")
+        except Exception as exc:
+            append_log(log_path, "WARN", f"[{proj_name}] Impossible de lister les tags GitLab : {exc}")
+
+    known_git_tags: list[str] = []
+    for t in gitlab_tags + cached_tags:
+        if t and t not in known_git_tags:
+            known_git_tags.append(t)
+
+    # Fusion des candidats : livrables ZE + tags GitLab non deja presents dans la ZE
+    ze_norm_versions = {normalize_version_tag(it["version"]) for it in ze_items if it.get("version")}
+    all_candidates: list[dict[str, Any]] = list(ze_items)
+    for tag in known_git_tags:
+        nt = normalize_version_tag(tag)
+        if nt and nt in ze_norm_versions:
+            continue
+        all_candidates.append({"path": "", "version": tag, "source": "git"})
+
+    append_log(log_path, "STEP", f"[{proj_name}] [ETAPE 4/4] Comparaison par serveur Sonar vs ZE & Tags GitLab (ordre croissant)...")
+    _emit(progress_cb, "Étape 4/4 · Comparaison", 85, "Comparaison des versions par serveur SonarQube...")
     srv_list = sonar_info.get("servers") or [sonar_info]
     reachable_servers = [s for s in srv_list if s.get("configured") and not s.get("error")]
     eff_min_version = (project.get("min_version") or global_cfg.get("min_version") or "").strip()
 
-    # Pour chaque dump ZE, determine par serveur Sonar s'il est deja analyse,
+    # Pour chaque candidat (ZE ou tag GitLab), determine par serveur Sonar s'il est deja analyse,
     # s'il respecte min_version et s'il est strictement superieur a la derniere version de ce serveur
     newer_items: list[dict[str, Any]] = []
-    for item in ze_items:
+    for item in all_candidates:
         ver = item["version"]
         below_min = bool(eff_min_version and ver and compare_versions(ver, eff_min_version) < 0)
         analyzed_servers: list[str] = []
@@ -1179,7 +1267,7 @@ def check_project_versions(
     newer_items.sort(key=lambda item: (parse_version_key(item["version"]), item["path"]))
 
     # Matrice par serveur Sonar (versions deja buildees vs a builder, triees de la plus petite a la plus grande)
-    ze_asc = sorted(ze_items, key=lambda item: (parse_version_key(item["version"]), item["path"]))
+    candidates_asc = sorted(all_candidates, key=lambda item: (parse_version_key(item["version"]), item["path"]))
     sonar_matrix: list[dict[str, Any]] = []
     for srv in srv_list:
         sid = str(srv.get("server_id") or "")
@@ -1187,9 +1275,14 @@ def check_project_versions(
         s_analyzed: list[dict[str, Any]] = []
         s_pending: list[dict[str, Any]] = []
         s_other: list[dict[str, Any]] = []
-        for item in ze_asc:
+        for item in candidates_asc:
             st_code = item.get("servers_status", {}).get(sid, "unknown")
-            entry = {"version": item["version"], "path": item["path"], "status": st_code}
+            entry = {
+                "version": item["version"],
+                "path": item["path"],
+                "source": item.get("source", "ze" if item["path"] else "git"),
+                "status": st_code,
+            }
             if st_code == "analyzed":
                 s_analyzed.append(entry)
             elif st_code == "pending" or (st_code == "unknown" and not srv.get("error")):
@@ -1217,15 +1310,12 @@ def check_project_versions(
     has_new_version = bool(newer_items)
     suggested_dump = newer_items[0]["path"] if newer_items else None
     suggested_version = (newer_items[0]["version"] or None) if newer_items else None
+    suggested_source = newer_items[0].get("source", "ze") if newer_items else None
     suggested_server_ids = (
         (newer_items[0].get("newer_server_ids") or newer_items[0].get("missing_server_ids") or [])
         if newer_items
         else []
     )
-
-    cached_tags: list[str] = []
-    if state:
-        cached_tags = state.get("projects", {}).get(proj_id, {}).get("known_git_tags", [])
 
     result = {
         "checked_at": utc_now_iso(),
@@ -1239,8 +1329,9 @@ def check_project_versions(
         "has_new_version": has_new_version,
         "suggested_dump": suggested_dump,
         "suggested_version": suggested_version,
+        "suggested_source": suggested_source,
         "suggested_server_ids": suggested_server_ids,
-        "known_git_tags": cached_tags,
+        "known_git_tags": known_git_tags,
     }
 
     if state is not None:

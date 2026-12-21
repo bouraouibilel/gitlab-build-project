@@ -1289,8 +1289,11 @@ function renderZeProposalCell(p, vc) {
     return `<span class="badge b-err">Erreur ZE</span><div class="help">${escapeHtml(vc.ze_error)}</div>`;
   }
   const dumps = vc.ze_dumps || [];
-  if (!dumps.length) {
-    return `<span class="badge b-neutral">Aucun dump ZE trouvé</span><div class="mono help">${escapeHtml(p.ze_pattern)}</div>`;
+  const gitTags = vc.known_git_tags || [];
+  const matrix = vc.sonar_matrix || [];
+  const hasMatrixItems = matrix.some(srv => (srv.analyzed || []).length || (srv.pending || []).length);
+  if (!dumps.length && !gitTags.length && !hasMatrixItems) {
+    return `<span class="badge b-neutral">Aucun livrable ZE ni tag GitLab trouvé</span><div class="mono help">${escapeHtml(p.ze_pattern)}</div>`;
   }
 
   const listHtml = dumps.slice(0, 5).map(d => {
@@ -1312,29 +1315,34 @@ function renderZeProposalCell(p, vc) {
   }).join("");
   const moreTxt = dumps.length > 5 ? `<div class="help">+${dumps.length - 5} autre(s) version(s) ZE</div>` : "";
 
-  const matrix = vc.sonar_matrix || [];
   let matrixHtml = "";
   if (matrix.length) {
     matrixHtml = matrix.map(srv => {
       const sName = escapeHtml(srv.server_name || srv.server_id || "Sonar");
-      const doneTags = (srv.analyzed || []).slice(-3).map(x => `<span class="badge b-ok" style="font-size:10px; padding:1px 5px;" title="Déjà analysée sur ${sName}">✓ ${escapeHtml(x.version || x.path.split("/").pop())}</span>`).join(" ");
-      const todoTags = (srv.pending || []).slice(0, 3).map(x => `<span class="badge b-warn" style="font-size:10px; padding:1px 5px;" title="À builder sur ${sName}">● ${escapeHtml(x.version || x.path.split("/").pop())}</span>`).join(" ");
-      const moreTodo = (srv.pending || []).length > 3 ? ` <span class="help" style="display:inline;">+${srv.pending.length - 3}</span>` : "";
+      const doneTags = (srv.analyzed || []).slice(-3).map(x => `<span class="badge b-ok" style="font-size:10px; padding:1px 5px;" title="Déjà analysée sur ${sName}">✓ ${escapeHtml(x.version || (x.path || "").split("/").pop())}</span>`).join(" ");
+      const todoTags = (srv.pending || []).slice(0, 4).map(x => {
+        const srcTag = x.source === "git" ? "Git · " : "";
+        const tip = x.path ? `ZE : ${x.path}` : "Tag GitLab (déjà sur GitLab)";
+        return `<span class="badge b-warn" style="font-size:10px; padding:1px 5px;" title="${escapeHtml(tip)}">● ${srcTag}${escapeHtml(x.version || (x.path || "").split("/").pop())}</span>`;
+      }).join(" ");
+      const moreTodo = (srv.pending || []).length > 4 ? ` <span class="help" style="display:inline;">+${srv.pending.length - 4}</span>` : "";
       const emptyTxt = (!doneTags && !todoTags) ? `<span class="help" style="display:inline;">Aucune version éligible</span>` : "";
       return `<div style="margin-top:4px; font-size:11px;"><strong>${sName}</strong> : ${doneTags} ${todoTags}${moreTodo}${emptyTxt}</div>`;
     }).join("");
   }
 
-  if (vc.has_new_version && vc.suggested_dump) {
-    const verLabel = vc.suggested_version || vc.suggested_dump.split("/").pop();
+  if (vc.has_new_version && (vc.suggested_dump || vc.suggested_version)) {
+    const verLabel = vc.suggested_version || (vc.suggested_dump || "").split("/").pop();
     const targetSrvs = (vc.suggested_server_ids || []).join(", ");
     const srvHint = targetSrvs ? ` → ${targetSrvs}` : "";
+    const minHint = vc.min_version ? ` (min: ${vc.min_version})` : "";
+    const actionLabel = vc.suggested_dump ? "Synchroniser & Builder" : "Builder tag GitLab";
     return `
-      <div><span class="badge b-warn">Prochaine (plus petite) : ${escapeHtml(verLabel)}</span></div>
+      <div><span class="badge b-warn">Prochaine (plus petite) : ${escapeHtml(verLabel)}${escapeHtml(minHint)}</span></div>
       ${matrixHtml || (listHtml + moreTxt)}
       <div style="margin-top:6px;">
         <button class="btn btn-sm btn-warn" onclick="buildSuggested('${escapeHtml(p.id)}')">
-          Synchroniser &amp; Builder ${escapeHtml(verLabel)}${escapeHtml(srvHint)}
+          ${actionLabel} ${escapeHtml(verLabel)}${escapeHtml(srvHint)}
         </button>
       </div>
     `;
@@ -1964,18 +1972,19 @@ async function buildSuggested(id) {
   const st = currentState[id] || {};
   const vc = st.version_check || {};
   const p = (currentConfig.projects || []).find(x => x.id === id);
-  if (!p || !vc.suggested_dump) return;
+  if (!p || (!vc.suggested_dump && !vc.suggested_version)) return;
   const defaultServers = p.sonar_server_ids?.length
     ? p.sonar_server_ids
     : [p.sonar_version || (currentConfig.global?.sonar_servers?.[0]?.id || "sonar-1")];
   const targetServerIds = vc.suggested_server_ids?.length ? vc.suggested_server_ids : defaultServers;
+  const hasDump = Boolean(vc.suggested_dump);
   try {
     const data = await api(`/api/projects/${encodeURIComponent(id)}/trigger-ci`, {
       method: "POST",
       body: JSON.stringify({
         async: true,
-        push_ze: true,
-        ze_dump: vc.suggested_dump,
+        push_ze: hasDump,
+        ze_dump: vc.suggested_dump || "",
         build_version: vc.suggested_version || "",
         ref: vc.suggested_version || "",
         sonar_server_ids: targetServerIds,
@@ -1986,7 +1995,7 @@ async function buildSuggested(id) {
     currentProgress = data.progress || currentProgress;
     renderProjects();
     ensurePolling();
-    showToast(`Synchro + Build lancés (${vc.suggested_version || "nouveau dump"} → ${targetServerIds.join(", ")}).`);
+    showToast(`${hasDump ? "Synchro + Build" : "Build tag GitLab"} lancés (${vc.suggested_version || "nouveau dump"} → ${targetServerIds.join(", ")}).`);
   } catch (err) {
     showToast(err.message, true);
   }
@@ -2155,14 +2164,17 @@ function renderModalServerMatrix(vc) {
     const sid = srv.server_id || "";
     const sName = srv.server_name || sid || "Sonar";
     const doneHtml = (srv.analyzed || []).length
-      ? srv.analyzed.map(x => `<span class="badge b-ok" style="font-size:10px; padding:2px 6px;" title="Déjà analysée sur ${escapeHtml(sName)}">✓ ${escapeHtml(x.version || x.path.split("/").pop())}</span>`).join(" ")
+      ? srv.analyzed.map(x => `<span class="badge b-ok" style="font-size:10px; padding:2px 6px;" title="Déjà analysée sur ${escapeHtml(sName)}">✓ ${escapeHtml(x.version || (x.path || "").split("/").pop())}</span>`).join(" ")
       : `<span class="help" style="display:inline;">Aucune</span>`;
     const todoHtml = (srv.pending || []).length
       ? srv.pending.map(x => {
-          const v = x.version || x.path.split("/").pop();
-          return `<label style="display:inline-flex; align-items:center; gap:4px; margin:2px 6px 2px 0; padding:2px 7px; border-radius:6px; border:1px solid #f59e0b; background:#fffbeb; font-size:11px; cursor:pointer;" title="${escapeHtml(x.path)}">
-            <input type="checkbox" class="m-matrix-cb" data-server="${escapeHtml(sid)}" data-version="${escapeHtml(v)}" data-path="${escapeHtml(x.path)}" onchange="updateModalMatrixSummary()">
-            <span>${escapeHtml(v)}</span>
+          const v = x.version || (x.path || "").split("/").pop();
+          const pth = x.path || "";
+          const srcBadge = x.source === "git" ? `<span style="font-size:9.5px; color:#0369a1; font-weight:700;">Git</span>` : `<span style="font-size:9.5px; color:#b45309; font-weight:700;">ZE</span>`;
+          const tip = pth ? `ZE : ${pth}` : "Tag GitLab (déjà sur GitLab, pas d'import ZE nécessaire)";
+          return `<label style="display:inline-flex; align-items:center; gap:4px; margin:2px 6px 2px 0; padding:2px 7px; border-radius:6px; border:1px solid #f59e0b; background:#fffbeb; font-size:11px; cursor:pointer;" title="${escapeHtml(tip)}">
+            <input type="checkbox" class="m-matrix-cb" data-server="${escapeHtml(sid)}" data-version="${escapeHtml(v)}" data-path="${escapeHtml(pth)}" onchange="updateModalMatrixSummary()">
+            ${srcBadge}<span>${escapeHtml(v)}</span>
           </label>`;
         }).join("")
       : `<span class="help" style="display:inline;">Aucune version à builder</span>`;

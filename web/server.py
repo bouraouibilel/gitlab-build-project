@@ -1366,10 +1366,12 @@ class AppHandler(BaseHTTPRequestHandler):
                 filtered_batch: list[dict[str, Any]] = []
                 skipped_msgs: list[str] = []
                 for item in sorted_batch:
+                    item_dump = (item.get("ze_dump") or "").strip()
                     item_body = {
                         **body,
                         "batch": None,
-                        "ze_dump": (item.get("ze_dump") or "").strip(),
+                        "push_ze": bool(body.get("push_ze")) and bool(item_dump),
+                        "ze_dump": item_dump,
                         "build_version": (item.get("build_version") or "").strip(),
                         "ref": (item.get("ref") or item.get("build_version") or "").strip(),
                         "sonar_server_ids": item.get("sonar_server_ids") or body.get("sonar_server_ids"),
