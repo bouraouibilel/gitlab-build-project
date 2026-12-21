@@ -371,6 +371,29 @@
   }
   .modal h3 { margin: 0 0 6px; font-size: 17px; }
   .modal-sub { font-size: 12px; color: var(--muted); margin-bottom: 14px; }
+  .modal-wide { max-width: 980px; }
+  .history-strip {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 6px;
+    flex-wrap: wrap;
+  }
+  .hist-dot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    font-size: 10.5px;
+    font-weight: 700;
+    border: 1px solid transparent;
+    cursor: pointer;
+    padding: 0;
+    line-height: 1;
+  }
+  .hist-dot:hover { filter: brightness(0.92); transform: scale(1.08); }
 </style>
 </head>
 <body>
@@ -1112,6 +1135,38 @@
   </div>
 </div>
 
+<!-- MODAL : HISTORIQUE DES PIPELINES D'UN PROJET -->
+<div class="modal-backdrop" id="historyModalBackdrop" onclick="if(event.target===this) closeHistoryModal()">
+  <div class="modal modal-wide">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:6px;">
+      <h3 id="historyModalTitle" style="margin:0;">Historique des pipelines</h3>
+      <button type="button" class="btn btn-sm" onclick="closeHistoryModal()">✕ Fermer</button>
+    </div>
+    <div class="modal-sub" id="historyModalSub"></div>
+    <div style="display:flex; gap:10px; align-items:center; margin-bottom:12px; flex-wrap:wrap;">
+      <input type="text" id="hFilterInput" placeholder="Filtrer par version, #pipeline ou statut..." style="max-width:320px; padding:6px 10px; font-size:12.5px;" oninput="renderHistoryModalTable()">
+      <span class="help" id="hFilterCount" style="margin:0;"></span>
+    </div>
+    <div style="overflow-x:auto;">
+      <table>
+        <thead>
+          <tr>
+            <th>#Pipeline</th>
+            <th>Date</th>
+            <th>Version / Ref</th>
+            <th>Statut</th>
+            <th>Étapes</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="historyModalBody">
+          <tr><td colspan="6" style="color:#64748b;">Aucun historique enregistré.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -1126,6 +1181,7 @@ let currentModalVc = {};
 let currentModalProject = null;
 let currentModalState = {};
 let currentModalBranches = [];
+let currentHistoryProjId = "";
 let lastLogLines = [];
 
 function renderLogLines(lines) {
@@ -1315,13 +1371,136 @@ function renderPipelineSteps(p, st) {
     ? `<div class="help" style="color:#b45309; margin-top:3px;">${escapeHtml(st.last_pipeline_error)}</div>`
     : "";
 
-  return `${headHtml}<div class="pipeline-steps">${pillsHtml}</div>${pipeErr}`;
+  const hist = getProjectPipelineHistory(st);
+  let histStripHtml = "";
+  if (hist.length) {
+    const dotsHtml = hist.slice(0, 5).map(h => {
+      const hst = String(h.status || "pending").toLowerCase();
+      const dt = formatIsoShort(h.created_at || h.updated_at);
+      const tip = `Pipeline #${h.pipeline_id} · ${h.version || "-"} · ${hst}${dt ? " · " + dt : ""}`;
+      return `<button type="button" class="hist-dot ${stepClass(hst)}" title="${escapeHtml(tip)}" onclick="openHistoryModal('${escapeHtml(p.id)}')">${stepIcon(hst)}</button>`;
+    }).join("");
+    histStripHtml = `
+      <div class="history-strip">
+        ${dotsHtml}
+        <button type="button" class="pipeline-refresh-btn" onclick="openHistoryModal('${escapeHtml(p.id)}')" title="Afficher l'historique complet des exécutions">Historique (${hist.length})</button>
+      </div>
+    `;
+  }
+
+  return `${headHtml}<div class="pipeline-steps">${pillsHtml}</div>${histStripHtml}${pipeErr}`;
 }
 
-async function downloadPipelineArtifacts(id) {
+function getProjectPipelineHistory(st) {
+  if (st && Array.isArray(st.pipeline_history) && st.pipeline_history.length) {
+    return st.pipeline_history;
+  }
+  if (st && st.last_pipeline_id) {
+    return [{
+      pipeline_id: st.last_pipeline_id,
+      web_url: st.last_pipeline_url || "",
+      version: st.last_pipeline_version || st.last_detected_ref || "",
+      ref: st.last_detected_ref || "",
+      mode: st.last_pipeline_mode || "full",
+      status: st.last_pipeline_status || "unknown",
+      created_at: st.last_pipeline_at || "",
+      updated_at: st.last_pipeline_updated_at || "",
+      steps: st.last_pipeline_steps || [],
+      error: st.last_pipeline_error || "",
+    }];
+  }
+  return [];
+}
+
+function formatIsoShort(iso) {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16).replace("T", " ");
+    const pad = n => String(n).padStart(2, "0");
+    return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  } catch (_) {
+    return String(iso).slice(0, 16).replace("T", " ");
+  }
+}
+
+function openHistoryModal(projId) {
+  currentHistoryProjId = projId;
+  const p = (currentConfig.projects || []).find(x => x.id === projId);
+  document.getElementById("historyModalTitle").textContent = `Historique des pipelines — ${p ? p.name : projId}`;
+  document.getElementById("historyModalSub").textContent = "Dernières exécutions enregistrées (les plus récentes en premier) avec téléchargement des artifacts par run.";
+  const fi = document.getElementById("hFilterInput");
+  if (fi) fi.value = "";
+  renderHistoryModalTable();
+  document.getElementById("historyModalBackdrop").style.display = "flex";
+}
+
+function closeHistoryModal() {
+  document.getElementById("historyModalBackdrop").style.display = "none";
+  currentHistoryProjId = "";
+}
+
+function renderHistoryModalTable() {
+  if (!currentHistoryProjId) return;
+  const st = currentState[currentHistoryProjId] || {};
+  const all = getProjectPipelineHistory(st);
+  const q = (document.getElementById("hFilterInput")?.value || "").trim().toLowerCase();
+  const list = q
+    ? all.filter(h =>
+        String(h.pipeline_id || "").toLowerCase().includes(q) ||
+        String(h.version || "").toLowerCase().includes(q) ||
+        String(h.ref || "").toLowerCase().includes(q) ||
+        String(h.status || "").toLowerCase().includes(q)
+      )
+    : all;
+  const cnt = document.getElementById("hFilterCount");
+  if (cnt) cnt.textContent = `${list.length} / ${all.length} exécution(s)`;
+
+  const tbody = document.getElementById("historyModalBody");
+  if (!list.length) {
+    tbody.innerHTML = `<tr><td colspan="6" style="color:#64748b;">Aucune exécution trouvée.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = list.map(h => {
+    const pid = escapeHtml(h.pipeline_id || "");
+    const hst = String(h.status || "pending").toLowerCase();
+    const linkHtml = h.web_url
+      ? `<a href="${escapeHtml(h.web_url)}" target="_blank"><strong>#${pid}</strong></a>`
+      : `<strong>#${pid}</strong>`;
+    const dt = formatIsoShort(h.created_at || h.updated_at) || "-";
+    const verHtml = h.version ? `<span class="mono"><strong>${escapeHtml(h.version)}</strong></span>` : "-";
+    const aliasHtml = h.maven_alias ? `<div class="help" style="margin:2px 0 0;">Alias : <code>${escapeHtml(h.maven_alias)}</code></div>` : "";
+    const stepsHtml = (h.steps || []).map(step => {
+      const sn = step.status || "pending";
+      const dur = formatDuration(step.duration);
+      const inner = `<span>${stepIcon(sn)}</span><span>${escapeHtml(step.label)}${escapeHtml(dur)}</span>`;
+      return step.web_url
+        ? `<a class="step-pill ${stepClass(sn)}" href="${escapeHtml(step.web_url)}" target="_blank">${inner}</a>`
+        : `<span class="step-pill ${stepClass(sn)}">${inner}</span>`;
+    }).join(" ");
+    return `
+      <tr>
+        <td>${linkHtml}</td>
+        <td class="mono">${escapeHtml(dt)}</td>
+        <td>${verHtml}${aliasHtml}</td>
+        <td><span class="step-pill ${stepClass(hst)}">${stepIcon(hst)} ${escapeHtml(hst)}</span></td>
+        <td><div class="pipeline-steps" style="margin-top:0;">${stepsHtml || "<span class='help'>-</span>"}</div></td>
+        <td>
+          <div class="actions-cell">
+            <button type="button" class="btn btn-sm" title="Actualiser le statut depuis GitLab" onclick="refreshPipelineStatus('${escapeHtml(currentHistoryProjId)}', '${pid}')">↻</button>
+            <button type="button" class="btn btn-sm" title="Télécharger les artifacts de ce pipeline" onclick="downloadPipelineArtifacts('${escapeHtml(currentHistoryProjId)}', '${pid}')">⬇ Artifacts</button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join("");
+}
+
+async function downloadPipelineArtifacts(id, pipelineId = null) {
   showToast("Préparation de l'archive des artifacts...");
   try {
-    const target = `${API_BASE}api/projects/${encodeURIComponent(id)}/artifacts/download`;
+    const qs = pipelineId ? `?pipeline_id=${encodeURIComponent(pipelineId)}` : "";
+    const target = `${API_BASE}api/projects/${encodeURIComponent(id)}/artifacts/download${qs}`;
     const res = await fetch(target, { method: "GET", credentials: "same-origin" });
     if (!res.ok) {
       let errMsg = `HTTP ${res.status}`;
@@ -1365,13 +1544,17 @@ async function refreshSonarOnly(projId, btn) {
   }
 }
 
-async function refreshPipelineStatus(projId) {
+async function refreshPipelineStatus(projId, pipelineId = null) {
   try {
-    const data = await api(`/api/projects/${encodeURIComponent(projId)}/pipeline-status`, { method: "POST" });
+    const opts = pipelineId
+      ? { method: "POST", body: JSON.stringify({ pipeline_id: pipelineId }) }
+      : { method: "POST" };
+    const data = await api(`/api/projects/${encodeURIComponent(projId)}/pipeline-status`, opts);
     currentState = data.state || currentState;
     renderProjects();
+    if (currentHistoryProjId === projId) renderHistoryModalTable();
     if (hasAnyRunningProgress()) ensurePolling();
-    showToast("Étapes Build / JaCoCo / Sonar actualisées.");
+    showToast(pipelineId ? `Pipeline #${pipelineId} actualisé.` : "Étapes Build / JaCoCo / Sonar actualisées.");
   } catch (err) {
     showToast(err.message, true);
   }

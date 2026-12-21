@@ -444,6 +444,24 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
                 pipeline_mode, resolved_servers, selected_steps=selected_steps
             )
             proj_state["last_pipeline_error"] = ""
+            sp.record_pipeline_history_entry(
+                proj_state,
+                {
+                    "pipeline_id": pipeline.get("id"),
+                    "web_url": pipeline.get("web_url", ""),
+                    "version": eff_version or eff_ref or "",
+                    "ref": eff_ref or eff_version or "",
+                    "mode": pipeline_mode,
+                    "status": proj_state["last_pipeline_status"],
+                    "created_at": proj_state["last_pipeline_at"],
+                    "updated_at": proj_state["last_pipeline_at"],
+                    "ci_project": ci_proj_used,
+                    "maven_alias": maven_alias_override or project.get("default_maven_alias") or "",
+                    "sonar_servers": proj_state["last_pipeline_sonar_servers"],
+                    "steps": proj_state["last_pipeline_steps"],
+                    "error": "",
+                },
+            )
             proj_state["last_status"] = "SONAR_ONLY_TRIGGERED" if pipeline_mode == "sonar_only" else "CI_TRIGGERED"
             proj_state["last_error"] = ""
             sp.save_state(state, STATE_PATH)
@@ -462,7 +480,10 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
         raise
 
 
-def refresh_project_pipeline_status(proj_id: str) -> dict[str, Any]:
+def refresh_project_pipeline_status(
+    proj_id: str,
+    pipeline_id_override: Any = None,
+) -> dict[str, Any]:
     with CONFIG_LOCK:
         cfg = sp.load_config(CONFIG_PATH)
         project = next((p for p in cfg["projects"] if p.get("id") == proj_id), None)
@@ -472,10 +493,22 @@ def refresh_project_pipeline_status(proj_id: str) -> dict[str, Any]:
     with STATE_LOCK:
         state = sp.load_state(STATE_PATH)
         proj_state = state.get("projects", {}).get(proj_id, {})
-        pipeline_id = proj_state.get("last_pipeline_id")
-        pipeline_mode = proj_state.get("last_pipeline_mode") or "full"
-        sonar_servers = proj_state.get("last_pipeline_sonar_servers") or None
-        ci_project_path = proj_state.get("last_pipeline_ci_project") or None
+        hist_entry = None
+        if pipeline_id_override is not None and str(pipeline_id_override).strip():
+            target_pid_str = str(pipeline_id_override).strip()
+            for item in proj_state.get("pipeline_history") or []:
+                if str(item.get("pipeline_id")) == target_pid_str:
+                    hist_entry = item
+                    break
+            pipeline_id = target_pid_str
+            pipeline_mode = (hist_entry or {}).get("mode") or proj_state.get("last_pipeline_mode") or "full"
+            sonar_servers = (hist_entry or {}).get("sonar_servers") or proj_state.get("last_pipeline_sonar_servers") or None
+            ci_project_path = (hist_entry or {}).get("ci_project") or proj_state.get("last_pipeline_ci_project") or None
+        else:
+            pipeline_id = proj_state.get("last_pipeline_id")
+            pipeline_mode = proj_state.get("last_pipeline_mode") or "full"
+            sonar_servers = proj_state.get("last_pipeline_sonar_servers") or None
+            ci_project_path = proj_state.get("last_pipeline_ci_project") or None
 
     if not pipeline_id:
         raise ValueError("Aucun pipeline GitLab n'a encore été déclenché pour ce projet.")
@@ -492,12 +525,31 @@ def refresh_project_pipeline_status(proj_id: str) -> dict[str, Any]:
     with STATE_LOCK:
         state = sp.load_state(STATE_PATH)
         ps = state["projects"].setdefault(proj_id, {})
-        ps["last_pipeline_status"] = res.get("status", ps.get("last_pipeline_status", "unknown"))
-        if res.get("web_url"):
-            ps["last_pipeline_url"] = res["web_url"]
-        ps["last_pipeline_steps"] = res.get("steps", [])
-        ps["last_pipeline_updated_at"] = res.get("updated_at", sp.utc_now_iso())
-        ps["last_pipeline_error"] = res.get("error", "")
+        is_latest = str(ps.get("last_pipeline_id")) == str(pipeline_id)
+        if is_latest:
+            ps["last_pipeline_status"] = res.get("status", ps.get("last_pipeline_status", "unknown"))
+            if res.get("web_url"):
+                ps["last_pipeline_url"] = res["web_url"]
+            ps["last_pipeline_steps"] = res.get("steps", [])
+            ps["last_pipeline_updated_at"] = res.get("updated_at", sp.utc_now_iso())
+            ps["last_pipeline_error"] = res.get("error", "")
+        sp.record_pipeline_history_entry(
+            ps,
+            {
+                "pipeline_id": pipeline_id,
+                "web_url": res.get("web_url") or (ps.get("last_pipeline_url") if is_latest else ""),
+                "version": (hist_entry or {}).get("version") or (ps.get("last_pipeline_version") if is_latest else ""),
+                "ref": (hist_entry or {}).get("ref") or "",
+                "mode": pipeline_mode,
+                "status": res.get("status", "unknown"),
+                "created_at": (hist_entry or {}).get("created_at") or (ps.get("last_pipeline_at") if is_latest else sp.utc_now_iso()),
+                "updated_at": res.get("updated_at", sp.utc_now_iso()),
+                "ci_project": ci_project_path or "",
+                "sonar_servers": sonar_servers,
+                "steps": res.get("steps", []),
+                "error": res.get("error", ""),
+            },
+        )
         sp.save_state(state, STATE_PATH)
         all_state = state.get("projects", {})
 
@@ -921,6 +973,7 @@ class AppHandler(BaseHTTPRequestHandler):
             proj_id = urllib.parse.unquote(path[len("/api/projects/") : -len("/artifacts/download")])
             qs = urllib.parse.parse_qs(parsed.query)
             job_id = (qs.get("job_id", [""])[0] or "").strip()
+            req_pid = (qs.get("pipeline_id", [""])[0] or "").strip()
             with CONFIG_LOCK:
                 cfg = sp.load_config(CONFIG_PATH)
                 project = next((p for p in cfg["projects"] if p.get("id") == proj_id), None)
@@ -930,9 +983,20 @@ class AppHandler(BaseHTTPRequestHandler):
             with STATE_LOCK:
                 state = sp.load_state(STATE_PATH)
                 proj_state = state.get("projects", {}).get(proj_id, {})
-            pid = proj_state.get("last_pipeline_id")
-            ci_proj = proj_state.get("last_pipeline_ci_project") or None
-            raw_ver = str(proj_state.get("last_pipeline_version") or proj_state.get("last_detected_ref") or "").strip()
+            hist_match = None
+            if req_pid:
+                for h in proj_state.get("pipeline_history") or []:
+                    if str(h.get("pipeline_id")) == req_pid:
+                        hist_match = h
+                        break
+            pid = req_pid or proj_state.get("last_pipeline_id")
+            ci_proj = (hist_match or {}).get("ci_project") or proj_state.get("last_pipeline_ci_project") or None
+            raw_ver = str(
+                (hist_match or {}).get("version")
+                or proj_state.get("last_pipeline_version")
+                or proj_state.get("last_detected_ref")
+                or ""
+            ).strip()
             ver_slug = re.sub(r"[^A-Za-z0-9_.\-]+", "_", raw_ver).strip("_")
             ver_part = f"-{ver_slug}" if ver_slug else ""
             if not pid:
@@ -999,8 +1063,10 @@ class AppHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/projects/") and path.endswith("/pipeline-status"):
             proj_id = urllib.parse.unquote(path[len("/api/projects/") : -len("/pipeline-status")])
+            qs = urllib.parse.parse_qs(parsed.query)
+            req_pid = (qs.get("pipeline_id", [""])[0] or "").strip() or None
             try:
-                self.send_json(HTTPStatus.OK, refresh_project_pipeline_status(proj_id))
+                self.send_json(HTTPStatus.OK, refresh_project_pipeline_status(proj_id, pipeline_id_override=req_pid))
             except LookupError as exc:
                 self.send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
             except Exception as exc:
@@ -1589,8 +1655,9 @@ class AppHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/projects/") and path.endswith("/pipeline-status"):
             proj_id = urllib.parse.unquote(path[len("/api/projects/") : -len("/pipeline-status")])
+            req_pid = body.get("pipeline_id") if isinstance(body, dict) else None
             try:
-                self.send_json(HTTPStatus.OK, refresh_project_pipeline_status(proj_id))
+                self.send_json(HTTPStatus.OK, refresh_project_pipeline_status(proj_id, pipeline_id_override=req_pid))
             except LookupError as exc:
                 self.send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
             except Exception as exc:

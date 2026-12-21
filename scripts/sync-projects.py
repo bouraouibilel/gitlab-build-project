@@ -2528,6 +2528,33 @@ def download_gitlab_pipeline_artifacts_bundle(
     return out_buf.getvalue(), file_count
 
 
+def record_pipeline_history_entry(
+    proj_state: dict[str, Any],
+    entry: dict[str, Any],
+    max_items: int = 30,
+) -> None:
+    """Enregistre ou met a jour une execution de pipeline dans proj_state['pipeline_history']."""
+    pid = entry.get("pipeline_id")
+    if not pid:
+        return
+    history = list(proj_state.get("pipeline_history") or [])
+    pid_str = str(pid)
+    existing_idx = None
+    for idx, item in enumerate(history):
+        if str(item.get("pipeline_id")) == pid_str:
+            existing_idx = idx
+            break
+    if existing_idx is not None:
+        merged = dict(history[existing_idx])
+        for k, v in entry.items():
+            if v is not None and (v != "" or k in ("error", "steps")):
+                merged[k] = v
+        history[existing_idx] = merged
+    else:
+        history.insert(0, dict(entry))
+    proj_state["pipeline_history"] = history[:max_items]
+
+
 def sync_single_project(
     global_cfg: dict[str, Any],
     project: dict[str, Any],
@@ -2794,6 +2821,24 @@ def sync_single_project(
                 for s in resolved_servers
             ]
             proj_state["last_pipeline_steps"] = build_initial_pipeline_steps(pipeline_mode, resolved_servers)
+            record_pipeline_history_entry(
+                proj_state,
+                {
+                    "pipeline_id": pipeline_info.get("id"),
+                    "web_url": pipeline_info.get("web_url", ""),
+                    "version": ver_to_build or ref_to_use or "",
+                    "ref": ref_to_use or ver_to_build or "",
+                    "mode": pipeline_mode,
+                    "status": proj_state["last_pipeline_status"],
+                    "created_at": proj_state["last_pipeline_at"],
+                    "updated_at": proj_state["last_pipeline_at"],
+                    "ci_project": ci_proj_used,
+                    "maven_alias": maven_alias_override or project.get("default_maven_alias") or "",
+                    "sonar_servers": proj_state["last_pipeline_sonar_servers"],
+                    "steps": proj_state["last_pipeline_steps"],
+                    "error": "",
+                },
+            )
             proj_state["last_status"] = "SYNCED_AND_TRIGGERED"
             append_log(
                 log_path,
