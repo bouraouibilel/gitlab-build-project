@@ -955,6 +955,18 @@
     <form id="buildModalForm" onsubmit="submitBuildModal(event)">
       <input type="hidden" id="mProjId">
 
+      <div style="display:flex; flex-wrap:wrap; align-items:center; gap:10px 16px; margin-bottom:12px; padding:8px 12px; border:1px solid var(--border); border-radius:8px; background:#f8fafc;">
+        <label class="check-row" style="margin:0; font-size:12.5px;" title="Masque les tags contenant un nom de fix, hotfix, rc, snapshot ou autre branche (ne garde que les versions release numériques ex: 2026.1.0)">
+          <input type="checkbox" id="mFilterReleasesOnly" checked onchange="applyModalVersionFilters()">
+          Versions release uniquement
+        </label>
+        <div style="display:flex; align-items:center; gap:6px; flex:1; min-width:210px;">
+          <label for="mFilterMinVer" style="margin:0; font-size:12px; white-space:nowrap;">Versions &gt; à :</label>
+          <input type="text" id="mFilterMinVer" placeholder="ex: 2026.1.0 (vide = toutes)" style="padding:5px 8px; font-size:12px;" oninput="applyModalVersionFilters()">
+        </div>
+        <span class="help" id="mFilterStats" style="margin:0;"></span>
+      </div>
+
       <div id="mServerMatrixGroup" style="display:none; margin-bottom:14px; padding:10px 12px; border:1px solid #e2e8f0; border-radius:8px; background:#f8fafc;">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
           <strong style="font-size:12px;">Sélection par serveur SonarQube (ordre croissant : plus petite version d'abord)</strong>
@@ -1089,6 +1101,8 @@ let userEditedPattern = false;
 let userEditedPath = false;
 let userEditedRepo = false;
 let currentModalVc = {};
+let currentModalProject = null;
+let currentModalState = {};
 let lastLogLines = [];
 
 function renderLogLines(lines) {
@@ -2541,6 +2555,29 @@ function updateModalAlreadyScannedState() {
   }
 }
 
+function isReleaseVersion(v) {
+  const s = String(v || "").trim();
+  if (!s) return false;
+  return /^v?\d+(?:\.\d+){1,4}$/i.test(s);
+}
+
+function matchesModalVersionFilter(ver) {
+  const releasesOnly = Boolean(document.getElementById("mFilterReleasesOnly")?.checked);
+  const minVer = (document.getElementById("mFilterMinVer")?.value || "").trim();
+  const v = String(ver || "").trim();
+  if (releasesOnly && !isReleaseVersion(v)) return false;
+  if (minVer) {
+    const cmp = compareVersionNums(v, minVer);
+    if (cmp === null || cmp <= 0) return false;
+  }
+  return true;
+}
+
+function applyModalVersionFilters() {
+  if (!currentModalProject) return;
+  populateModalSelects(currentModalProject, currentModalState, currentModalVc, true);
+}
+
 function renderModalServerMatrix(vc) {
   const groupEl = document.getElementById("mServerMatrixGroup");
   const boxEl = document.getElementById("mServerMatrix");
@@ -2557,8 +2594,10 @@ function renderModalServerMatrix(vc) {
     const doneHtml = (srv.analyzed || []).length
       ? srv.analyzed.map(x => `<span class="badge b-ok" style="font-size:10px; padding:2px 6px;" title="Déjà analysée sur ${escapeHtml(sName)}">✓ ${escapeHtml(x.version || (x.path || "").split("/").pop())}</span>`).join(" ")
       : `<span class="help" style="display:inline;">Aucune</span>`;
-    const todoHtml = (srv.pending || []).length
-      ? srv.pending.map(x => {
+    const allPending = srv.pending || [];
+    const filteredPending = allPending.filter(x => matchesModalVersionFilter(x.version || (x.path || "").split("/").pop()));
+    const todoHtml = filteredPending.length
+      ? filteredPending.map(x => {
           const v = x.version || (x.path || "").split("/").pop();
           const pth = x.path || "";
           const srcBadge = x.source === "git" ? `<span style="font-size:9.5px; color:#0369a1; font-weight:700;">Git</span>` : `<span style="font-size:9.5px; color:#b45309; font-weight:700;">ZE</span>`;
@@ -2568,7 +2607,7 @@ function renderModalServerMatrix(vc) {
             ${srcBadge}<span>${escapeHtml(v)}</span>
           </label>`;
         }).join("")
-      : `<span class="help" style="display:inline;">Aucune version à builder</span>`;
+      : `<span class="help" style="display:inline;">${allPending.length ? "Aucune version ne correspond au filtre" : "Aucune version à builder"}</span>`;
     return `
       <div style="padding:7px 9px; margin-bottom:6px; background:#fff; border:1px solid #e2e8f0; border-radius:6px;">
         <div style="font-weight:600; font-size:12px; margin-bottom:4px;">${escapeHtml(sName)} <span class="help" style="display:inline; font-weight:400;">(${escapeHtml(srv.project_key || "clé auto")})</span></div>
@@ -2637,11 +2676,14 @@ function updateModalMatrixSummary() {
   }
 }
 
-function populateModalSelects(p, st, vc) {
+function populateModalSelects(p, st, vc, isFilterRefresh = false) {
+  currentModalProject = p;
+  currentModalState = st || {};
   currentModalVc = vc || {};
   renderModalServerMatrix(vc);
   const dumpSel = document.getElementById("mZeDump");
-  const dumps = vc.ze_dumps || [];
+  const allDumps = vc.ze_dumps || [];
+  const dumps = allDumps.filter(d => matchesModalVersionFilter(d.version || (d.path || "").split("/").pop()));
   dumpSel.innerHTML = dumps.length
     ? dumps.map(d => {
         const tag = (d.sonar_status === "analyzed" || d.analyzed_in_sonar)
@@ -2653,35 +2695,48 @@ function populateModalSelects(p, st, vc) {
                   : (d.sonar_status === "older" ? "[↷ Antérieure] " : "[● À analyser] ")));
         return `<option value="${escapeHtml(d.path)}" data-version="${escapeHtml(d.version || "")}">${tag}${escapeHtml(d.version ? d.version + " — " : "")}${escapeHtml(d.path)}</option>`;
       }).join("")
-    : `<option value="">(Aucun livrable ZE chargé — cliquez sur Rafraîchir ZE)</option>`;
-  if (vc.suggested_dump) dumpSel.value = vc.suggested_dump;
+    : `<option value="">(${allDumps.length ? "Aucun livrable ZE ne correspond au filtre" : "Aucun livrable ZE chargé — cliquez sur Rafraîchir ZE"})</option>`;
+  if (vc.suggested_dump && dumps.some(d => d.path === vc.suggested_dump)) {
+    dumpSel.value = vc.suggested_dump;
+  }
 
-  const pushCheck = document.getElementById("mPushZe");
-  const suggestedIsGitOnly = Boolean(vc.suggested_version && !vc.suggested_dump);
-  pushCheck.checked = dumps.length > 0 && !suggestedIsGitOnly;
-  toggleModalZeSelect();
+  if (!isFilterRefresh) {
+    const pushCheck = document.getElementById("mPushZe");
+    const suggestedIsGitOnly = Boolean(vc.suggested_version && !vc.suggested_dump);
+    pushCheck.checked = dumps.length > 0 && !suggestedIsGitOnly;
+    toggleModalZeSelect();
+  }
 
   const sonarVersSet = new Set((vc.sonar_versions || vc.sonar?.versions || []).map(normalizeVerTag));
   const verSet = new Set();
-  dumps.forEach(d => { if (d.version) verSet.add(d.version); });
+  allDumps.forEach(d => { if (d.version) verSet.add(d.version); });
   (st.known_git_tags || []).forEach(t => verSet.add(t));
   (vc.known_git_tags || []).forEach(t => verSet.add(t));
   (vc.sonar_versions || vc.sonar?.versions || []).forEach(v => verSet.add(v));
 
+  const allVersionsArr = Array.from(verSet);
+  const filteredVersions = allVersionsArr.filter(v => matchesModalVersionFilter(v));
+  const statsEl = document.getElementById("mFilterStats");
+  if (statsEl) {
+    statsEl.textContent = `${filteredVersions.length} / ${allVersionsArr.length} version(s)`;
+  }
+
   const verSel = document.getElementById("mVersionSelect");
   verSel.innerHTML = `<option value="">-- Choisir ou saisir librement à droite --</option>` +
-    Array.from(verSet).map(v => {
+    filteredVersions.map(v => {
       const done = sonarVersSet.has(normalizeVerTag(v));
       return `<option value="${escapeHtml(v)}">${done ? "[✓ Déjà analysée] " : "[● À analyser] "}${escapeHtml(v)}</option>`;
     }).join("");
 
-  const defaultVer = vc.suggested_version || (dumps[0]?.version) || st.last_detected_ref || p.build_version || vc.sonar?.last_version || "";
-  if (!document.getElementById("mCustomVersion").value) {
-    document.getElementById("mCustomVersion").value = defaultVer;
-    document.getElementById("mGitRef").value = p.default_ref || defaultVer;
-  }
-  if (vc.suggested_server_ids?.length) {
-    populateSonarServerSelect("mSonarServers", vc.suggested_server_ids);
+  if (!isFilterRefresh) {
+    const defaultVer = vc.suggested_version || (dumps[0]?.version) || st.last_detected_ref || p.build_version || vc.sonar?.last_version || "";
+    if (!document.getElementById("mCustomVersion").value) {
+      document.getElementById("mCustomVersion").value = defaultVer;
+      document.getElementById("mGitRef").value = p.default_ref || defaultVer;
+    }
+    if (vc.suggested_server_ids?.length) {
+      populateSonarServerSelect("mSonarServers", vc.suggested_server_ids);
+    }
   }
   updateModalAlreadyScannedState();
 }
@@ -2707,6 +2762,10 @@ function openBuildModal(id) {
   if (mSkipEl) mSkipEl.checked = Boolean(p.skip_tests);
   document.getElementById("mSonarKeyOverride").value = p.sonar_project_key || "";
   document.getElementById("mSonarOverrideInfo").textContent = "Permet de cibler un autre projet/clé SonarQube sans modifier la config par défaut.";
+  const relCb = document.getElementById("mFilterReleasesOnly");
+  if (relCb) relCb.checked = true;
+  const minIn = document.getElementById("mFilterMinVer");
+  if (minIn) minIn.value = "";
 
   populateModalSelects(p, st, vc);
   applyStepPreset("full");
