@@ -26,5 +26,8 @@ services:
       - ./config:/opt/tma-sync/config
       - ./state:/opt/tma-sync/state
       - ./logs:/opt/tma-sync/logs
+      - ./web:/opt/tma-sync/web
+      - ./scripts:/opt/tma-sync/scripts
+      - ./app-build:/opt/tma-sync/app-build
       # Cles SSH de l'utilisateur hote (optionnel, pour SCP/SSH et SFTP ZE)
       - ${HOME}/.ssh:/root/.ssh:ro
