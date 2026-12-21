@@ -1312,6 +1312,22 @@ async function downloadPipelineArtifacts(id) {
   }
 }
 
+async function refreshSonarOnly(projId, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const data = await api(`/api/projects/${encodeURIComponent(projId)}/refresh-sonar`, { method: "POST" });
+    currentState = data.state || currentState;
+    renderProjects();
+    refreshLogs();
+    const lastVer = data.sonar?.last_version;
+    showToast(lastVer ? `Sonar actualisé — dernière version : ${lastVer}` : "Sonar actualisé (aucun build trouvé).");
+  } catch (err) {
+    showToast("Erreur refresh Sonar : " + err.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function refreshPipelineStatus(projId) {
   try {
     const data = await api(`/api/projects/${encodeURIComponent(projId)}/pipeline-status`, { method: "POST" });
@@ -1382,13 +1398,14 @@ function populateSonarServerSelect(selectId, selectedIds) {
 }
 
 function renderSonarCell(p, vc) {
+  const refreshBtn = `<button type="button" class="pipeline-refresh-btn" style="margin-top:4px;" title="Rafraîchir uniquement la dernière version dans SonarQube (sans interroger la ZE)" onclick="refreshSonarOnly('${escapeHtml(p.id)}', this)">↻ Refresh Sonar</button>`;
   const serverIds = p.sonar_server_ids?.length ? p.sonar_server_ids : [p.sonar_version || (currentConfig.global?.sonar_servers?.[0]?.id || "sonar-1")];
   if (!vc || !vc.sonar) {
-    return `<div style="color:#64748b; font-size:12px;">Non vérifié (${escapeHtml(serverIds.join(", "))})</div>`;
+    return `<div style="color:#64748b; font-size:12px;">Non vérifié (${escapeHtml(serverIds.join(", "))})</div>${refreshBtn}`;
   }
   const s = vc.sonar;
   const servers = s.servers?.length ? s.servers : [s];
-  return servers.map(srv => {
+  const body = servers.map(srv => {
     const label = escapeHtml(srv.server_name || srv.server_id || "Sonar");
     if (srv.error) {
       return `<div style="margin-bottom:4px;"><span class="badge b-err">${label}: Erreur</span><div class="help">${escapeHtml(srv.error)}</div></div>`;
@@ -1411,6 +1428,7 @@ function renderSonarCell(p, vc) {
       : "";
     return `<div style="margin-bottom:6px;"><span class="badge b-ok">${label}: ${escapeHtml(srv.last_version)}</span><span class="help" style="display:inline;">${escapeHtml(dateTxt)}</span>${tagsHtml}</div>`;
   }).join("");
+  return body + refreshBtn;
 }
 
 function renderZeProposalCell(p, vc) {

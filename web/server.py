@@ -768,7 +768,8 @@ def collect_running_processes() -> dict[str, Any]:
 
 
 def scheduler_loop(stop_event: threading.Event) -> None:
-    last_run = 0.0
+    # Ne pas lancer de scan ZE au demarrage : attendre le premier intervalle configure
+    last_run = time.time()
     while not stop_event.is_set():
         try:
             with CONFIG_LOCK:
@@ -1507,6 +1508,67 @@ class AppHandler(BaseHTTPRequestHandler):
                 self.send_json(code, {"error": str(exc)})
             except Exception as exc:
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if path.startswith("/api/projects/") and path.endswith("/refresh-sonar"):
+            proj_id = urllib.parse.unquote(path[len("/api/projects/") : -len("/refresh-sonar")])
+            with CONFIG_LOCK:
+                cfg = sp.load_config(CONFIG_PATH)
+                project = next((p for p in cfg["projects"] if p.get("id") == proj_id), None)
+            if not project:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "Projet introuvable"})
+                return
+            proj_name = project.get("name", proj_id)
+            sonar_info = sp.fetch_sonar_latest_analysis(cfg["global"], project)
+            srv_list = sonar_info.get("servers") or [sonar_info]
+            all_sonar_versions: list[str] = []
+            for srv in srv_list:
+                s_lbl = srv.get("server_name") or srv.get("server_id") or "Sonar"
+                if srv.get("error"):
+                    sp.append_log(LOG_PATH, "WARN", f"[{proj_name}] Refresh Sonar [{s_lbl}] erreur : {srv['error']}")
+                else:
+                    sp.append_log(
+                        LOG_PATH,
+                        "INFO",
+                        f"[{proj_name}] Refresh Sonar [{s_lbl}] (cle={srv.get('project_key')}) : "
+                        f"{len(srv.get('versions') or [])} version(s), dernier={srv.get('last_version') or 'aucun'}.",
+                    )
+                for v in srv.get("versions") or []:
+                    if v not in all_sonar_versions:
+                        all_sonar_versions.append(v)
+
+            def _apply_sonar_refresh(ps: dict[str, Any]) -> None:
+                vc = dict(ps.get("version_check") or {})
+                vc["sonar"] = sonar_info
+                vc["sonar_versions"] = all_sonar_versions
+                vc["sonar_refreshed_at"] = sp.utc_now_iso()
+                if isinstance(vc.get("sonar_matrix"), list):
+                    srv_by_id = {str(s.get("server_id") or ""): s for s in srv_list}
+                    for row in vc["sonar_matrix"]:
+                        sid = str(row.get("server_id") or "")
+                        srv_now = srv_by_id.get(sid)
+                        if not srv_now or srv_now.get("error"):
+                            continue
+                        s_vers = srv_now.get("versions") or []
+                        row["last_version"] = srv_now.get("last_version")
+                        row["error"] = None
+                        still_pending = []
+                        analyzed_list = list(row.get("analyzed") or [])
+                        for entry in row.get("pending") or []:
+                            if sp.version_in_sonar_set(entry.get("version") or "", s_vers, entry.get("path") or ""):
+                                entry = {**entry, "status": "analyzed"}
+                                analyzed_list.append(entry)
+                            else:
+                                still_pending.append(entry)
+                        row["analyzed"] = analyzed_list
+                        row["pending"] = still_pending
+                ps["version_check"] = vc
+
+            state = update_project_state_atomic(proj_id, _apply_sonar_refresh)
+            self.send_json(
+                HTTPStatus.OK,
+                {"sonar": sonar_info, "state": state.get("projects", {})},
+            )
             return
 
         if path.startswith("/api/projects/") and path.endswith("/pipeline-status"):
