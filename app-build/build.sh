@@ -46,6 +46,8 @@ KEEP_RECENT_BUILDS="${KEEP_RECENT_BUILDS:-5}"
 
 # Profils Maven optionnels (ex: MAVEN_PROFILES="profil1,profil2")
 MAVEN_PROFILES="${MAVEN_PROFILES:-}"
+# Option -DskipTests=true pour ignorer l'execution des tests lors du build
+SKIP_TESTS="${SKIP_TESTS:-false}"
 # Sous-repertoire optionnel du pom.xml parent (ex: "mon-appli-parent" ou "backend/parent")
 POM_SUBDIR="${POM_SUBDIR:-}"
 
@@ -311,14 +313,16 @@ case "$ACTION" in
     cd "$PROJET_MVN_DIR"
 
     LOG_FILE="$PROJET_BASE_PATH/maven_compile_${TAG_VERSION}.log"
-    log_step "[4/4] Compilation Maven dans ${PROJET_MVN_DIR} (profils='${MAVEN_PROFILES}', log=$LOG_FILE)..."
+    TEST_ARGS=(-Dtest=n -DfailIfNoTests=false -Dmaven.test.failure.ignore=true)
+    if [ "${SKIP_TESTS}" = "true" ]; then
+        TEST_ARGS=(-DskipTests=true)
+    fi
+    log_step "[4/4] Compilation Maven dans ${PROJET_MVN_DIR} (profils='${MAVEN_PROFILES}', skipTests=${SKIP_TESTS}, log=$LOG_FILE)..."
 
     run_mvn_build -Dfile.encoding=UTF-8 \
       -e -U \
       clean install \
-      -Dtest=n \
-      -DfailIfNoTests=false \
-      -Dmaven.test.failure.ignore=true \
+      "${TEST_ARGS[@]}" \
       -Dproject.reporting.outputEncoding=UTF-8 \
       -Dsonar.projectName="$projectName" \
       ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} \
@@ -341,11 +345,15 @@ case "$ACTION" in
     cd "$PROJET_MVN_DIR"
 
     LOG_FILE="$PROJET_BASE_PATH/maven_test_jacoco_${TAG_VERSION}.log"
-    log_step "[2/2] Execution tests & rapport JaCoCo dans ${PROJET_MVN_DIR} (profils='${MAVEN_PROFILES}', log=$LOG_FILE)..."
+    JACOCO_TEST_ARGS=(-Dmaven.test.failure.ignore=true)
+    if [ "${SKIP_TESTS}" = "true" ]; then
+        JACOCO_TEST_ARGS=(-DskipTests=true)
+    fi
+    log_step "[2/2] Execution tests & rapport JaCoCo dans ${PROJET_MVN_DIR} (profils='${MAVEN_PROFILES}', skipTests=${SKIP_TESTS}, log=$LOG_FILE)..."
 
     run_mvn_build -e -U \
       ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} \
-      -Dmaven.test.failure.ignore=true \
+      "${JACOCO_TEST_ARGS[@]}" \
       -Dfile.encoding=UTF-8 \
       -Dproject.reporting.outputEncoding=UTF-8 \
       -Dencoding=UTF-8 \

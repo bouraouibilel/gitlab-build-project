@@ -60,6 +60,7 @@ PROGRESS_STATE: dict[str, Any] = {
 
 MASKED_GLOBAL_TOKENS = (
     ("gitlab_api_token", "has_gitlab_api_token"),
+    ("ai_api_key", "has_ai_api_key"),
 )
 
 ZE_UI_TO_ENV = {
@@ -313,6 +314,9 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
     maven_alias_override = body.get("maven_alias")
     if maven_alias_override is not None:
         maven_alias_override = str(maven_alias_override).strip() or None
+    skip_tests_override = body.get("skip_tests")
+    if skip_tests_override is not None:
+        skip_tests_override = bool(skip_tests_override)
     sonar_server_ids_override = body.get("sonar_server_ids")
     selected_steps = body.get("steps") if isinstance(body.get("steps"), list) else None
     pipeline_mode = (body.get("pipeline_mode") or "full").strip()
@@ -374,6 +378,7 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
                     sonar_project_date=sonar_project_date,
                     steps=selected_steps,
                     maven_alias_override=maven_alias_override,
+                    skip_tests_override=skip_tests_override,
                 )
                 sp.save_state(state, STATE_PATH)
             set_project_progress(proj_id, "build", "Terminé", 100, f"Statut : {res.get('status')}", False)
@@ -416,6 +421,7 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
                 sonar_project_date=sonar_project_date,
                 steps=selected_steps,
                 maven_alias_override=maven_alias_override,
+                skip_tests_override=skip_tests_override,
             )
             resolved_servers = sp.resolve_project_sonar_servers(
                 cfg["global"],
@@ -1156,6 +1162,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     "sonar_server_ids": sonar_server_ids,
                     "sonar_project_key": (body.get("sonar_project_key") or "").strip(),
                     "maven_profiles": (body.get("maven_profiles") or "").strip(),
+                    "skip_tests": bool(body.get("skip_tests", False)),
                     "default_maven_alias": (body.get("default_maven_alias") or "").strip(),
                     "maven_version_rules": (body.get("maven_version_rules") or "").strip(),
                     "pom_subdir": (body.get("pom_subdir") or "").strip().strip("/"),
@@ -1403,6 +1410,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         "ref": (item.get("ref") or item.get("build_version") or "").strip(),
                         "sonar_server_ids": item.get("sonar_server_ids") or body.get("sonar_server_ids"),
                         "maven_alias": item.get("maven_alias") if item.get("maven_alias") is not None else body.get("maven_alias"),
+                        "skip_tests": item.get("skip_tests") if item.get("skip_tests") is not None else body.get("skip_tests"),
                     }
                     g_chk = sp.check_version_already_in_sonar(
                         cfg_chk["global"],

@@ -1641,6 +1641,16 @@ def sync_config_to_gitlab_ci(
         vars_to_sync.append(("SSH_HOST", str(global_cfg["remote_host"]).strip(), False))
     if (global_cfg.get("build_work_root") or "").strip():
         vars_to_sync.append(("BUILD_WORK_ROOT", str(global_cfg["build_work_root"]).strip().rstrip("/"), False))
+    for ai_cfg_key, ai_env_key, ai_is_secret in (
+        ("ai_provider", "AI_PROVIDER", False),
+        ("ai_api_url", "AI_API_URL", False),
+        ("ai_api_key", "AI_API_KEY", True),
+        ("ai_model", "AI_MODEL", False),
+        ("ai_max_diff_chars", "AI_MAX_DIFF_CHARS", False),
+    ):
+        ai_val = str(global_cfg.get(ai_cfg_key) or "").strip()
+        if ai_val:
+            vars_to_sync.append((ai_env_key, ai_val, ai_is_secret))
 
     synced: list[str] = []
     errors: list[str] = []
@@ -1791,6 +1801,7 @@ def trigger_gitlab_pipeline(
     sonar_project_date: str | None = None,
     steps: list[str] | None = None,
     maven_alias_override: str | None = None,
+    skip_tests_override: bool | None = None,
 ) -> dict[str, Any]:
     gitlab_url = (global_cfg.get("gitlab_url") or "").rstrip("/")
     ci_project_path, is_central, central_ref = resolve_ci_project_target(global_cfg, project)
@@ -1845,6 +1856,23 @@ def trigger_gitlab_pipeline(
         ci_vars["GIT_REPO_URL"] = git_repo_url
     if project.get("maven_profiles"):
         ci_vars["MAVEN_PROFILES"] = str(project["maven_profiles"]).strip()
+    eff_skip_tests = (
+        bool(skip_tests_override)
+        if skip_tests_override is not None
+        else bool(project.get("skip_tests", False))
+    )
+    if eff_skip_tests:
+        ci_vars["SKIP_TESTS"] = "true"
+    for ai_cfg_key, ai_env_key in (
+        ("ai_provider", "AI_PROVIDER"),
+        ("ai_api_url", "AI_API_URL"),
+        ("ai_api_key", "AI_API_KEY"),
+        ("ai_model", "AI_MODEL"),
+        ("ai_max_diff_chars", "AI_MAX_DIFF_CHARS"),
+    ):
+        ai_val = str(global_cfg.get(ai_cfg_key) or "").strip()
+        if ai_val:
+            ci_vars[ai_env_key] = ai_val
     resolved_mvn = resolve_maven_alias(
         global_cfg,
         project,
@@ -2454,6 +2482,7 @@ def sync_single_project(
     sonar_project_date: str | None = None,
     steps: list[str] | None = None,
     maven_alias_override: str | None = None,
+    skip_tests_override: bool | None = None,
 ) -> dict[str, Any]:
     proj_id = project["id"]
     proj_name = project.get("name", proj_id)
@@ -2678,6 +2707,7 @@ def sync_single_project(
                 sonar_project_date=sonar_project_date,
                 steps=steps,
                 maven_alias_override=maven_alias_override,
+                skip_tests_override=skip_tests_override,
             )
             resolved_servers = resolve_project_sonar_servers(
                 global_cfg,
