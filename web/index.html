@@ -1489,11 +1489,27 @@ function renderHistoryModalTable() {
           <div class="actions-cell">
             <button type="button" class="btn btn-sm" title="Actualiser le statut depuis GitLab" onclick="refreshPipelineStatus('${escapeHtml(currentHistoryProjId)}', '${pid}')">↻</button>
             <button type="button" class="btn btn-sm" title="Télécharger les artifacts de ce pipeline" onclick="downloadPipelineArtifacts('${escapeHtml(currentHistoryProjId)}', '${pid}')">⬇ Artifacts</button>
+            <button type="button" class="btn btn-sm btn-danger" title="Supprimer cette exécution de l'historique" onclick="deleteHistoryEntry('${escapeHtml(currentHistoryProjId)}', '${pid}')">Supprimer</button>
           </div>
         </td>
       </tr>
     `;
   }).join("");
+}
+
+async function deleteHistoryEntry(projId, pipelineId) {
+  if (!confirm(`Supprimer le pipeline #${pipelineId} de l'historique ?`)) return;
+  try {
+    const data = await api(`/api/projects/${encodeURIComponent(projId)}/history/${encodeURIComponent(pipelineId)}`, {
+      method: "DELETE"
+    });
+    currentState = data.state || currentState;
+    renderProjects();
+    if (currentHistoryProjId === projId) renderHistoryModalTable();
+    showToast(`Pipeline #${pipelineId} supprimé de l'historique.`);
+  } catch (err) {
+    showToast("Erreur suppression : " + err.message, true);
+  }
 }
 
 async function downloadPipelineArtifacts(id, pipelineId = null) {

@@ -1670,6 +1670,54 @@ class AppHandler(BaseHTTPRequestHandler):
         if not self.check_auth():
             return
         parsed, path = self._parse_route()
+        if path.startswith("/api/projects/") and "/history/" in path:
+            rest = path[len("/api/projects/"):]
+            raw_proj_id, raw_pid = rest.split("/history/", 1)
+            proj_id = urllib.parse.unquote(raw_proj_id)
+            target_pid = urllib.parse.unquote(raw_pid).strip()
+            if not target_pid:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Identifiant de pipeline manquant."})
+                return
+
+            def _remove_hist(ps: dict[str, Any]) -> None:
+                hist = list(ps.get("pipeline_history") or [])
+                new_hist = [h for h in hist if str(h.get("pipeline_id")) != target_pid]
+                ps["pipeline_history"] = new_hist
+                if str(ps.get("last_pipeline_id") or "") == target_pid:
+                    if new_hist:
+                        nxt = new_hist[0]
+                        ps["last_pipeline_id"] = nxt.get("pipeline_id")
+                        ps["last_pipeline_url"] = nxt.get("web_url", "")
+                        ps["last_pipeline_status"] = nxt.get("status", "unknown")
+                        ps["last_pipeline_version"] = nxt.get("version", "")
+                        ps["last_pipeline_steps"] = nxt.get("steps", [])
+                        ps["last_pipeline_at"] = nxt.get("created_at", "")
+                        ps["last_pipeline_updated_at"] = nxt.get("updated_at", "")
+                        ps["last_pipeline_ci_project"] = nxt.get("ci_project", "")
+                        ps["last_pipeline_mode"] = nxt.get("mode", "full")
+                        ps["last_pipeline_error"] = nxt.get("error", "")
+                    else:
+                        for k in (
+                            "last_pipeline_id",
+                            "last_pipeline_url",
+                            "last_pipeline_status",
+                            "last_pipeline_version",
+                            "last_pipeline_steps",
+                            "last_pipeline_at",
+                            "last_pipeline_updated_at",
+                            "last_pipeline_ci_project",
+                            "last_pipeline_mode",
+                            "last_pipeline_error",
+                        ):
+                            ps.pop(k, None)
+
+            state = update_project_state_atomic(proj_id, _remove_hist)
+            self.send_json(
+                HTTPStatus.OK,
+                {"deleted": target_pid, "state": state.get("projects", {})},
+            )
+            return
+
         if path.startswith("/api/projects/"):
             proj_id = urllib.parse.unquote(path[len("/api/projects/"):])
             with CONFIG_LOCK:
