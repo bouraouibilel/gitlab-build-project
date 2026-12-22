@@ -90,6 +90,57 @@ variables:
   RUN_RQL_SUMMARY:
     value: "true"
     description: "Executer l'etape Generation du rapport de synthese RQL consolide ('true'/'false')"
+  RUN_DEPLOY:
+    value: "false"
+    description: "Executer l'etape Deploiement applicatif SSH ('true'/'false')"
+  DEPLOY_MODE:
+    value: "standard_maven"
+    description: "'standard_maven' (artifact zip -> bin) ou 'maven_relang' (etape build relang supplementaire)"
+  DEPLOY_ARTIFACT_PATTERN:
+    value: "*/target/*.zip"
+    description: "Motif glob de l'artifact .zip relatif au dossier de build (ou chemin absolu)"
+  DEPLOY_RELANG_CMD:
+    value: ""
+    description: "Commande relang optionnelle (variables: {artifact_path}, {artifact_dir}, {output_dir}, {build_dir}, {app}, {version})"
+  DEPLOY_RELANG_WORKDIR:
+    value: ""
+    description: "Repertoire de travail pour relang (optionnel)"
+  DEPLOY_RELANG_OUTPUT:
+    value: ""
+    description: "Motif artifact produit par relang (optionnel)"
+  DEPLOY_TARGET_HOST:
+    value: ""
+    description: "Hote/IP du serveur cible pour le deploiement SSH"
+  DEPLOY_TARGET_PORT:
+    value: "22"
+    description: "Port SSH du serveur cible"
+  DEPLOY_TARGET_USER:
+    value: ""
+    description: "Utilisateur SSH du serveur cible"
+  DEPLOY_TARGET_BIN_DIR:
+    value: ""
+    description: "Repertoire bin cible sur le serveur de deploiement"
+  DEPLOY_TARGET_TMP_DIR:
+    value: "/tmp/tma-deploy"
+    description: "Repertoire temporaire (staging SCP) sur le serveur cible"
+  DEPLOY_UNZIP_SUBDIR:
+    value: ""
+    description: "Sous-repertoire a extraire du ZIP (optionnel)"
+  DEPLOY_STRIP_TOP_DIR:
+    value: "false"
+    description: "Ignorer le dossier racine unique du ZIP ('true'/'false')"
+  DEPLOY_BACKUP:
+    value: "true"
+    description: "Sauvegarder le repertoire bin avant deploiement (.tar.gz)"
+  DEPLOY_CLEAN:
+    value: "false"
+    description: "Vider le repertoire bin avant copie ('true'/'false')"
+  DEPLOY_POST_CMD:
+    value: ""
+    description: "Commande post-deploiement executee sur le serveur cible (optionnel)"
+  DEPLOY_DRY_RUN:
+    value: "false"
+    description: "Simulation uniquement sans modifier le serveur cible ('true'/'false')"
   RUN_MANTIS:
     value: "true"
     description: "Executer l'etape Synchronisation tickets GDA / MantisBT ('true'/'false')"
@@ -801,3 +852,170 @@ rql_summary_job:
       - reports/rql-summary-report.html
       - reports/rql-summary-report.md
       - reports/rql-summary-report.json
+
+# ----------------------------------------------------
+# STAGE 7: DEPLOIEMENT APPLICATIF (Maven Standard ou Maven + relang -> SSH/SCP -> unzip bin)
+# ----------------------------------------------------
+deploy_app_job:
+  stage: deploy
+  <<: *ssh_setup
+  rules:
+    - if: '$RUN_DEPLOY != "true"'
+      when: never
+    - when: on_success
+  script:
+    - step_log "DEPLOY 1/1 — Déploiement applicatif pour ${RESOLVED_APP_NAME} (${TARGET_VERSION}) | mode=${DEPLOY_MODE:-standard_maven} | cible=${DEPLOY_TARGET_USER:-?}@${DEPLOY_TARGET_HOST:-?}:${DEPLOY_TARGET_BIN_DIR:-?}"
+    - |
+      {
+        emit_env APP_NAME "${RESOLVED_APP_NAME}"
+        emit_env TARGET_VERSION "${TARGET_VERSION}"
+        emit_env RESOLVED_WORK_DIR "${RESOLVED_WORK_DIR}"
+        emit_env DEPLOY_MODE "${DEPLOY_MODE:-standard_maven}"
+        emit_env DEPLOY_ARTIFACT_PATTERN "${DEPLOY_ARTIFACT_PATTERN:-*/target/*.zip}"
+        emit_env DEPLOY_RELANG_CMD "${DEPLOY_RELANG_CMD:-}"
+        emit_env DEPLOY_RELANG_WORKDIR "${DEPLOY_RELANG_WORKDIR:-}"
+        emit_env DEPLOY_RELANG_OUTPUT "${DEPLOY_RELANG_OUTPUT:-}"
+        emit_env DEPLOY_TARGET_HOST "${DEPLOY_TARGET_HOST:-}"
+        emit_env DEPLOY_TARGET_PORT "${DEPLOY_TARGET_PORT:-22}"
+        emit_env DEPLOY_TARGET_USER "${DEPLOY_TARGET_USER:-}"
+        emit_env DEPLOY_TARGET_BIN_DIR "${DEPLOY_TARGET_BIN_DIR:-}"
+        emit_env DEPLOY_TARGET_TMP_DIR "${DEPLOY_TARGET_TMP_DIR:-/tmp/tma-deploy}"
+        emit_env DEPLOY_UNZIP_SUBDIR "${DEPLOY_UNZIP_SUBDIR:-}"
+        emit_env DEPLOY_STRIP_TOP_DIR "${DEPLOY_STRIP_TOP_DIR:-false}"
+        emit_env DEPLOY_BACKUP "${DEPLOY_BACKUP:-true}"
+        emit_env DEPLOY_CLEAN "${DEPLOY_CLEAN:-false}"
+        emit_env DEPLOY_POST_CMD "${DEPLOY_POST_CMD:-}"
+        emit_env DEPLOY_DRY_RUN "${DEPLOY_DRY_RUN:-false}"
+        emit_env DEPLOY_TARGET_PASSWORD "${DEPLOY_TARGET_PASSWORD:-}"
+        cat <<'EOF'
+      set -euo pipefail
+      SAFE_VER="$(printf '%s' "${TARGET_VERSION}" | tr '/ ' '__')"
+      BUILD_DIR="${RESOLVED_WORK_DIR}/${APP_NAME}-${SAFE_VER}"
+      TS="$(date +%Y%m%d_%H%M%S)"
+      STAGING_NAME="${APP_NAME}-${SAFE_VER}-${TS}"
+      RELANG_OUT_DIR="/tmp/tma-relang-${STAGING_NAME}"
+
+      if [ -z "${DEPLOY_TARGET_HOST}" ] || [ -z "${DEPLOY_TARGET_USER}" ] || [ -z "${DEPLOY_TARGET_BIN_DIR}" ]; then
+        echo "ERREUR : Variables DEPLOY_TARGET_HOST, DEPLOY_TARGET_USER et DEPLOY_TARGET_BIN_DIR requises." >&2
+        exit 1
+      fi
+
+      expand_tpl() {
+        local s="$1"
+        s="${s//\{app\}/${APP_NAME}}"
+        s="${s//\{version\}/${TARGET_VERSION}}"
+        s="${s//\{safe_version\}/${SAFE_VER}}"
+        s="${s//\{build_dir\}/${BUILD_DIR}}"
+        s="${s//\{output_dir\}/${RELANG_OUT_DIR}}"
+        s="${s//\{artifact_path\}/${ARTIFACT_PATH:-}}"
+        s="${s//\{artifact_dir\}/${ARTIFACT_DIR:-}}"
+        s="${s//\{remote_bin_dir\}/${RESOLVED_BIN_DIR:-}}"
+        s="${s//\{remote_tmp_dir\}/${DEPLOY_TARGET_TMP_DIR}}"
+        printf '%s' "$s"
+      }
+
+      RESOLVED_BIN_DIR="$(expand_tpl "${DEPLOY_TARGET_BIN_DIR}")"
+      RAW_PAT="$(expand_tpl "${DEPLOY_ARTIFACT_PATTERN}")"
+      case "${RAW_PAT}" in
+        /*) ART_PAT="${RAW_PAT}" ;;
+        *)  ART_PAT="${BUILD_DIR}/${RAW_PAT}" ;;
+      esac
+
+      echo "[DEPLOY] Mode=${DEPLOY_MODE} | BuildDir=${BUILD_DIR} | Pattern=${ART_PAT}"
+      if [ "${DEPLOY_DRY_RUN}" = "true" ]; then
+        echo "[DRY-RUN] Artifact pattern : ${ART_PAT}"
+        if [ "${DEPLOY_MODE}" = "maven_relang" ] && [ -n "${DEPLOY_RELANG_CMD}" ]; then
+          echo "[DRY-RUN] Relang cmd       : $(expand_tpl "${DEPLOY_RELANG_CMD}")"
+        fi
+        echo "[DRY-RUN] Target           : ${DEPLOY_TARGET_USER}@${DEPLOY_TARGET_HOST}:${DEPLOY_TARGET_PORT}:${RESOLVED_BIN_DIR}"
+        echo "[DRY-RUN] Options          : backup=${DEPLOY_BACKUP}, clean=${DEPLOY_CLEAN}, strip_top=${DEPLOY_STRIP_TOP_DIR}, subdir=${DEPLOY_UNZIP_SUBDIR}"
+        exit 0
+      fi
+
+      ARTIFACT_PATH="$(ls -1t ${ART_PAT} 2>/dev/null | head -n 1 || true)"
+      if [ -z "${ARTIFACT_PATH}" ] || [ ! -f "${ARTIFACT_PATH}" ]; then
+        echo "ERREUR : Aucun artifact trouve pour le motif : ${ART_PAT}" >&2
+        exit 1
+      fi
+      ARTIFACT_DIR="$(dirname "${ARTIFACT_PATH}")"
+      echo "[DEPLOY] Artifact Maven selectionne : ${ARTIFACT_PATH}"
+
+      if [ "${DEPLOY_MODE}" = "maven_relang" ]; then
+        if [ -z "${DEPLOY_RELANG_CMD}" ]; then
+          echo "ERREUR : DEPLOY_MODE=maven_relang mais DEPLOY_RELANG_CMD est vide." >&2
+          exit 1
+        fi
+        mkdir -p "${RELANG_OUT_DIR}"
+        RELANG_WD="$(expand_tpl "${DEPLOY_RELANG_WORKDIR:-${BUILD_DIR}}")"
+        RELANG_CMD_EXEC="$(expand_tpl "${DEPLOY_RELANG_CMD}")"
+        echo "[DEPLOY] Etape relang (cwd=${RELANG_WD}) : ${RELANG_CMD_EXEC}"
+        (cd "${RELANG_WD}" && eval "${RELANG_CMD_EXEC}")
+        if [ -n "${DEPLOY_RELANG_OUTPUT}" ]; then
+          OUT_PAT="$(expand_tpl "${DEPLOY_RELANG_OUTPUT}")"
+          NEW_ART="$(ls -1t ${OUT_PAT} 2>/dev/null | head -n 1 || true)"
+          if [ -n "${NEW_ART}" ] && [ -f "${NEW_ART}" ]; then
+            ARTIFACT_PATH="${NEW_ART}"
+            ARTIFACT_DIR="$(dirname "${ARTIFACT_PATH}")"
+            echo "[DEPLOY] Artifact relang retenu : ${ARTIFACT_PATH}"
+          fi
+        fi
+      fi
+
+      SSH_PREFIX=()
+      SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o ConnectTimeout=15)
+      if [ -n "${DEPLOY_TARGET_PASSWORD}" ] && command -v sshpass >/dev/null 2>&1; then
+        export SSHPASS="${DEPLOY_TARGET_PASSWORD}"
+        SSH_PREFIX=(sshpass -e)
+        SSH_OPTS+=(-o PreferredAuthentications=password -o PubkeyAuthentication=no)
+      else
+        SSH_OPTS+=(-o BatchMode=yes)
+      fi
+
+      REMOTE_TMP_ROOT="${DEPLOY_TARGET_TMP_DIR%/}"
+      REMOTE_ZIP="${REMOTE_TMP_ROOT}/${STAGING_NAME}.zip"
+      REMOTE_EXTRACT="${REMOTE_TMP_ROOT}/extract-${STAGING_NAME}"
+      BACKUP_FILE="${REMOTE_TMP_ROOT}/backup-${STAGING_NAME}.tar.gz"
+      POST_CMD="$(expand_tpl "${DEPLOY_POST_CMD}")"
+
+      echo "[DEPLOY] Transfert SCP vers ${DEPLOY_TARGET_USER}@${DEPLOY_TARGET_HOST}:${REMOTE_ZIP}"
+      "${SSH_PREFIX[@]}" ssh -p "${DEPLOY_TARGET_PORT}" "${SSH_OPTS[@]}" "${DEPLOY_TARGET_USER}@${DEPLOY_TARGET_HOST}" "mkdir -p '${REMOTE_TMP_ROOT}'"
+      "${SSH_PREFIX[@]}" scp -P "${DEPLOY_TARGET_PORT}" "${SSH_OPTS[@]}" "${ARTIFACT_PATH}" "${DEPLOY_TARGET_USER}@${DEPLOY_TARGET_HOST}:${REMOTE_ZIP}"
+
+      echo "[DEPLOY] Decompression et copie dans ${RESOLVED_BIN_DIR}"
+      "${SSH_PREFIX[@]}" ssh -p "${DEPLOY_TARGET_PORT}" "${SSH_OPTS[@]}" "${DEPLOY_TARGET_USER}@${DEPLOY_TARGET_HOST}" \
+        REMOTE_BIN="${RESOLVED_BIN_DIR}" REMOTE_ZIP="${REMOTE_ZIP}" REMOTE_EXTRACT="${REMOTE_EXTRACT}" \
+        BACKUP_FILE="${BACKUP_FILE}" UNZIP_SUBDIR="${DEPLOY_UNZIP_SUBDIR}" STRIP_TOP="${DEPLOY_STRIP_TOP_DIR}" \
+        DO_BACKUP="${DEPLOY_BACKUP}" DO_CLEAN="${DEPLOY_CLEAN}" POST_CMD="${POST_CMD}" \
+        'bash -s' <<'REOF'
+      set -euo pipefail
+      mkdir -p "${REMOTE_BIN}" "${REMOTE_EXTRACT}"
+      if [ "${DO_BACKUP}" = "true" ] && [ -n "$(ls -A "${REMOTE_BIN}" 2>/dev/null)" ]; then
+        tar -czf "${BACKUP_FILE}" -C "${REMOTE_BIN}" .
+        echo "[REMOTE] Sauvegarde creee : ${BACKUP_FILE}"
+      fi
+      unzip -oq "${REMOTE_ZIP}" -d "${REMOTE_EXTRACT}"
+      SRC_DIR="${REMOTE_EXTRACT}"
+      if [ -n "${UNZIP_SUBDIR}" ]; then
+        SRC_DIR="${REMOTE_EXTRACT}/${UNZIP_SUBDIR#/}"
+      fi
+      [ -d "${SRC_DIR}" ] || { echo "ERREUR : Sous-repertoire introuvable dans le ZIP : ${SRC_DIR}" >&2; exit 1; }
+      if [ "${STRIP_TOP}" = "true" ]; then
+        TOP_ENTRIES="$(ls -A "${SRC_DIR}")"
+        TOP_COUNT="$(printf '%s\n' "${TOP_ENTRIES}" | sed '/^$/d' | wc -l)"
+        if [ "${TOP_COUNT}" -eq 1 ] && [ -d "${SRC_DIR}/${TOP_ENTRIES}" ]; then
+          SRC_DIR="${SRC_DIR}/${TOP_ENTRIES}"
+        fi
+      fi
+      if [ "${DO_CLEAN}" = "true" ]; then
+        rm -rf "${REMOTE_BIN}"/*
+      fi
+      cp -a "${SRC_DIR}"/. "${REMOTE_BIN}/"
+      rm -rf "${REMOTE_EXTRACT}" "${REMOTE_ZIP}"
+      if [ -n "${POST_CMD}" ]; then
+        eval "${POST_CMD}"
+      fi
+      echo "[REMOTE] Deploiement termine dans ${REMOTE_BIN}"
+      REOF
+      rm -rf "${RELANG_OUT_DIR}" || true
+      EOF
+      } | ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s

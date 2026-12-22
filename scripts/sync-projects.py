@@ -1925,6 +1925,7 @@ def trigger_gitlab_pipeline(
     maven_alias_override: str | None = None,
     skip_tests_override: bool | None = None,
     previous_version_override: str | None = None,
+    deploy_vars: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     gitlab_url = (global_cfg.get("gitlab_url") or "").rstrip("/")
     ci_project_path, is_central, central_ref = resolve_ci_project_target(global_cfg, project)
@@ -1960,6 +1961,7 @@ def trigger_gitlab_pipeline(
         ("sonar_report", "RUN_SONAR_REPORT"),
         ("mantis", "RUN_MANTIS"),
         ("summary", "RUN_RQL_SUMMARY"),
+        ("deploy", "RUN_DEPLOY"),
     )
     selected_set = {str(s).strip().lower() for s in steps} if steps is not None else None
     effective_mode = "custom" if selected_set is not None else ("sonar_only" if pipeline_mode == "sonar_only" else "full")
@@ -1975,6 +1977,10 @@ def trigger_gitlab_pipeline(
     if selected_set is not None:
         for step_id, env_name in all_step_flags:
             ci_vars[env_name] = "true" if step_id in selected_set else "false"
+    if deploy_vars:
+        for dk, dv in deploy_vars.items():
+            if dv is not None and str(dv) != "":
+                ci_vars[str(dk)] = str(dv)
     git_repo_url = (project.get("gitlab_repo_url") or "").strip()
     if git_repo_url:
         ci_vars["GIT_REPO_URL"] = git_repo_url
@@ -2102,6 +2108,7 @@ def build_initial_pipeline_steps(
         skip_sonar_report = "sonar_report" not in sel
         skip_mantis = "mantis" not in sel
         skip_summary = "summary" not in sel
+        skip_deploy = "deploy" not in sel
     else:
         is_sonar_only = pipeline_mode == "sonar_only"
         skip_import = is_sonar_only
@@ -2114,6 +2121,7 @@ def build_initial_pipeline_steps(
         skip_sonar_report = False
         skip_mantis = False
         skip_summary = False
+        skip_deploy = True
 
     steps: list[dict[str, Any]] = [
         {
@@ -2203,6 +2211,14 @@ def build_initial_pipeline_steps(
                 "label": "Synthèse RQL",
                 "kind": "summary",
                 "status": "skipped" if skip_summary else "pending",
+                "web_url": "",
+                "duration": None,
+            },
+            {
+                "id": "deploy",
+                "label": "Déploiement",
+                "kind": "deploy",
+                "status": "skipped" if skip_deploy else "pending",
                 "web_url": "",
                 "duration": None,
             },
@@ -2463,6 +2479,7 @@ def fetch_gitlab_pipeline_status(
         ("sonar_report", ("sonar_vulnerabilities_job", "sonar_vulnerabilities_report")),
         ("mantis", ("mantis_tickets_job", "mantis_tickets")),
         ("summary", ("rql_summary_job", "rql_summary")),
+        ("deploy", ("deploy_app_job", "deploy_app")),
     )
     for kind, names in post_mapping:
         step_obj = next((st for st in steps if st.get("kind") == kind), None)
@@ -2638,6 +2655,7 @@ def sync_single_project(
     maven_alias_override: str | None = None,
     skip_tests_override: bool | None = None,
     previous_version_override: str | None = None,
+    deploy_vars: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     proj_id = project["id"]
     proj_name = project.get("name", proj_id)

@@ -35,11 +35,19 @@ assert _SPEC and _SPEC.loader
 sp = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(sp)
 
+_DEPLOY_SPEC = importlib.util.spec_from_file_location("deploy_manager", ROOT_DIR / "scripts" / "deploy_manager.py")
+assert _DEPLOY_SPEC and _DEPLOY_SPEC.loader
+dm = importlib.util.module_from_spec(_DEPLOY_SPEC)
+_DEPLOY_SPEC.loader.exec_module(dm)
+
 WEB_DIR = Path(__file__).resolve().parent
 CONFIG_LOCK = threading.Lock()
 STATE_LOCK = threading.Lock()
 SYNC_LOCK = threading.Lock()
 PROGRESS_LOCK = threading.Lock()
+DEPLOY_CONFIG_LOCK = threading.Lock()
+DEPLOY_STATE_LOCK = threading.Lock()
+DEPLOY_PROGRESS_LOCK = threading.Lock()
 PIPELINE_POLL_LOCK = threading.Lock()
 PIPELINE_LAST_POLLED: dict[str, float] = {}
 PIPELINE_POLLING_ACTIVE: set[str] = set()
@@ -48,6 +56,24 @@ CONFIG_PATH = sp.DEFAULT_CONFIG_PATH
 ZE_ENV_PATH = sp.DEFAULT_ZE_ENV_PATH
 STATE_PATH = sp.DEFAULT_STATE_PATH
 LOG_PATH = sp.DEFAULT_LOG_PATH
+DEPLOY_CONFIG_PATH = dm.DEFAULT_DEPLOY_CONFIG_PATH
+DEPLOY_STATE_PATH = dm.DEFAULT_DEPLOY_STATE_PATH
+
+DEPLOY_PROGRESS: dict[str, Any] = {
+    "running": False,
+    "profile_id": "",
+    "profile_name": "",
+    "server_name": "",
+    "version": "",
+    "dry_run": False,
+    "step": "",
+    "percent": 0,
+    "detail": "",
+    "started_at": "",
+    "finished_at": "",
+    "status": "",
+    "logs": [],
+}
 
 AUTH_USER = ""
 AUTH_PASSWORD = ""
@@ -413,6 +439,12 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
             eff_prev_ver = previous_version_override or sp.resolve_previous_sonar_version(
                 proj_state, eff_version or eff_ref or ""
             ) or None
+            deploy_ci_vars: dict[str, str] | None = None
+            wants_deploy_step = selected_steps is not None and "deploy" in {
+                str(s).strip().lower() for s in selected_steps
+            }
+            if wants_deploy_step:
+                deploy_ci_vars = _resolve_deploy_ci_vars(proj_id, body)
             pipeline = sp.trigger_gitlab_pipeline(
                 cfg["global"],
                 project,
@@ -428,6 +460,7 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
                 maven_alias_override=maven_alias_override,
                 skip_tests_override=skip_tests_override,
                 previous_version_override=eff_prev_ver,
+                deploy_vars=deploy_ci_vars,
             )
             resolved_servers = sp.resolve_project_sonar_servers(
                 cfg["global"],
@@ -934,6 +967,23 @@ class AppHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/api/deploy/config":
+            self.send_json(HTTPStatus.OK, _build_deploy_payload())
+            return
+
+        if path == "/api/deploy/status":
+            with DEPLOY_STATE_LOCK:
+                dstate = dm.load_deploy_state(DEPLOY_STATE_PATH)
+            self.send_json(
+                HTTPStatus.OK,
+                {
+                    "progress": snapshot_deploy_progress(),
+                    "history": dstate.get("history", []),
+                    "server_status": dstate.get("server_status", {}),
+                },
+            )
+            return
+
         if path == "/api/progress":
             trigger_active_pipelines_refresh_async()
             with STATE_LOCK:
@@ -1202,6 +1252,38 @@ class AppHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path.startswith("/api/deploy/servers/"):
+            srv_id = urllib.parse.unquote(path[len("/api/deploy/servers/"):])
+            try:
+                with DEPLOY_CONFIG_LOCK:
+                    dcfg = dm.load_deploy_config(DEPLOY_CONFIG_PATH)
+                    idx = next((i for i, s in enumerate(dcfg["servers"]) if s.get("id") == srv_id), -1)
+                    if idx < 0:
+                        self.send_json(HTTPStatus.NOT_FOUND, {"error": "Serveur SSH introuvable."})
+                        return
+                    dcfg["servers"][idx] = dm.sanitize_server_payload(body, existing=dcfg["servers"][idx])
+                    dm.save_deploy_config(dcfg, DEPLOY_CONFIG_PATH)
+                self.send_json(HTTPStatus.OK, _build_deploy_payload())
+            except ValueError as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if path.startswith("/api/deploy/profiles/"):
+            prof_id = urllib.parse.unquote(path[len("/api/deploy/profiles/"):])
+            try:
+                with DEPLOY_CONFIG_LOCK:
+                    dcfg = dm.load_deploy_config(DEPLOY_CONFIG_PATH)
+                    idx = next((i for i, p in enumerate(dcfg["profiles"]) if p.get("id") == prof_id), -1)
+                    if idx < 0:
+                        self.send_json(HTTPStatus.NOT_FOUND, {"error": "Profil de deploiement introuvable."})
+                        return
+                    dcfg["profiles"][idx] = dm.sanitize_profile_payload(body, existing=dcfg["profiles"][idx])
+                    dm.save_deploy_config(dcfg, DEPLOY_CONFIG_PATH)
+                self.send_json(HTTPStatus.OK, _build_deploy_payload())
+            except ValueError as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
         self.send_json(HTTPStatus.NOT_FOUND, {"error": "Endpoint introuvable"})
 
     def do_POST(self) -> None:
@@ -1217,6 +1299,100 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         run_async = bool(body.get("async", False)) or (qs.get("async", ["0"])[0] in ("1", "true"))
+
+        if path == "/api/deploy/servers":
+            try:
+                with DEPLOY_CONFIG_LOCK:
+                    dcfg = dm.load_deploy_config(DEPLOY_CONFIG_PATH)
+                    new_srv = dm.sanitize_server_payload(body)
+                    existing_ids = {s.get("id") for s in dcfg["servers"]}
+                    base_id = new_srv["id"]
+                    n = 2
+                    while new_srv["id"] in existing_ids:
+                        new_srv["id"] = f"{base_id}-{n}"
+                        n += 1
+                    dcfg["servers"].append(new_srv)
+                    dm.save_deploy_config(dcfg, DEPLOY_CONFIG_PATH)
+                self.send_json(HTTPStatus.CREATED, _build_deploy_payload())
+            except ValueError as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if path.startswith("/api/deploy/servers/") and path.endswith("/test"):
+            srv_id = urllib.parse.unquote(path[len("/api/deploy/servers/") : -len("/test")])
+            with DEPLOY_CONFIG_LOCK:
+                dcfg = dm.load_deploy_config(DEPLOY_CONFIG_PATH)
+                srv = next((s for s in dcfg["servers"] if s.get("id") == srv_id), None)
+            if not srv:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "Serveur SSH introuvable."})
+                return
+            res = dm.test_server_ssh(srv)
+            with DEPLOY_STATE_LOCK:
+                dstate = dm.load_deploy_state(DEPLOY_STATE_PATH)
+                dstate.setdefault("server_status", {})[srv_id] = res
+                dm.save_deploy_state(dstate, DEPLOY_STATE_PATH)
+            self.send_json(HTTPStatus.OK, {"result": res, "server_status": dstate.get("server_status", {})})
+            return
+
+        if path == "/api/deploy/profiles":
+            try:
+                with DEPLOY_CONFIG_LOCK:
+                    dcfg = dm.load_deploy_config(DEPLOY_CONFIG_PATH)
+                    new_prof = dm.sanitize_profile_payload(body)
+                    existing_ids = {p.get("id") for p in dcfg["profiles"]}
+                    base_id = new_prof["id"]
+                    n = 2
+                    while new_prof["id"] in existing_ids:
+                        new_prof["id"] = f"{base_id}-{n}"
+                        n += 1
+                    dcfg["profiles"].append(new_prof)
+                    dm.save_deploy_config(dcfg, DEPLOY_CONFIG_PATH)
+                self.send_json(HTTPStatus.CREATED, _build_deploy_payload())
+            except ValueError as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if path.startswith("/api/deploy/profiles/") and path.endswith("/run"):
+            prof_id = urllib.parse.unquote(path[len("/api/deploy/profiles/") : -len("/run")])
+            with DEPLOY_PROGRESS_LOCK:
+                if DEPLOY_PROGRESS.get("running"):
+                    self.send_json(
+                        HTTPStatus.CONFLICT,
+                        {"error": f"Un deploiement est deja en cours ({DEPLOY_PROGRESS.get('profile_name')})."},
+                    )
+                    return
+            with DEPLOY_CONFIG_LOCK:
+                dcfg = dm.load_deploy_config(DEPLOY_CONFIG_PATH)
+                profile = next((p for p in dcfg["profiles"] if p.get("id") == prof_id), None)
+                server = (
+                    next((s for s in dcfg["servers"] if s.get("id") == profile.get("target_server_id")), None)
+                    if profile
+                    else None
+                )
+            if not profile:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "Profil de deploiement introuvable."})
+                return
+            if not server:
+                self.send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "Aucun serveur SSH cible associe a ce profil. Editez le profil pour en choisir un."},
+                )
+                return
+            version = str(body.get("version") or "").strip()
+            dry_run = bool(body.get("dry_run", False))
+            artifact_override = str(body.get("artifact_override") or "").strip()
+            pipeline_id = str(body.get("pipeline_id") or "").strip()
+            t = threading.Thread(
+                target=_safe_bg,
+                args=(lambda: _run_deploy_job(prof_id, version, dry_run, artifact_override, pipeline_id),),
+                daemon=True,
+            )
+            t.start()
+            self.send_json(
+                HTTPStatus.ACCEPTED,
+                {"started": True, "profile_id": prof_id, "dry_run": dry_run, "version": version},
+            )
+            return
 
         if path == "/api/projects":
             name = (body.get("name") or "").strip()
@@ -1742,7 +1918,220 @@ class AppHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path.startswith("/api/deploy/servers/"):
+            srv_id = urllib.parse.unquote(path[len("/api/deploy/servers/"):])
+            with DEPLOY_CONFIG_LOCK:
+                dcfg = dm.load_deploy_config(DEPLOY_CONFIG_PATH)
+                before = len(dcfg["servers"])
+                dcfg["servers"] = [s for s in dcfg["servers"] if s.get("id") != srv_id]
+                if len(dcfg["servers"]) == before:
+                    self.send_json(HTTPStatus.NOT_FOUND, {"error": "Serveur SSH introuvable."})
+                    return
+                dm.save_deploy_config(dcfg, DEPLOY_CONFIG_PATH)
+            self.send_json(HTTPStatus.OK, _build_deploy_payload())
+            return
+
+        if path.startswith("/api/deploy/profiles/"):
+            prof_id = urllib.parse.unquote(path[len("/api/deploy/profiles/"):])
+            with DEPLOY_CONFIG_LOCK:
+                dcfg = dm.load_deploy_config(DEPLOY_CONFIG_PATH)
+                before = len(dcfg["profiles"])
+                dcfg["profiles"] = [p for p in dcfg["profiles"] if p.get("id") != prof_id]
+                if len(dcfg["profiles"]) == before:
+                    self.send_json(HTTPStatus.NOT_FOUND, {"error": "Profil de deploiement introuvable."})
+                    return
+                dm.save_deploy_config(dcfg, DEPLOY_CONFIG_PATH)
+            self.send_json(HTTPStatus.OK, _build_deploy_payload())
+            return
+
+        if path.startswith("/api/deploy/history/"):
+            entry_id = urllib.parse.unquote(path[len("/api/deploy/history/"):])
+            with DEPLOY_STATE_LOCK:
+                deleted, dstate = dm.delete_deploy_history_entry(entry_id, DEPLOY_STATE_PATH)
+            if not deleted:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "Entree d'historique introuvable."})
+                return
+            self.send_json(HTTPStatus.OK, {"deleted": entry_id, "history": dstate.get("history", [])})
+            return
+
         self.send_json(HTTPStatus.NOT_FOUND, {"error": "Endpoint introuvable"})
+
+
+def _resolve_deploy_ci_vars(project_id: str, body: dict[str, Any] | None = None) -> dict[str, str]:
+    with DEPLOY_CONFIG_LOCK:
+        dcfg = dm.load_deploy_config(DEPLOY_CONFIG_PATH)
+    profiles = dcfg.get("profiles") or []
+    profile_id_override = str((body or {}).get("deploy_profile_id") or "").strip()
+    profile = None
+    if profile_id_override:
+        profile = next((p for p in profiles if p.get("id") == profile_id_override), None)
+    if not profile:
+        profile = next(
+            (p for p in profiles if p.get("project_id") == project_id and p.get("enabled", True)),
+            None,
+        )
+    if not profile:
+        raise RuntimeError(
+            "Aucun profil de deploiement actif trouve pour ce projet. "
+            "Configurez-le dans l'onglet 'Config Déploiement'."
+        )
+    server = next(
+        (s for s in (dcfg.get("servers") or []) if s.get("id") == profile.get("target_server_id")),
+        None,
+    )
+    if not server:
+        raise RuntimeError(
+            f"Le profil '{profile.get('name')}' n'a pas de serveur SSH cible valide."
+        )
+    vars_out: dict[str, str] = {
+        "RUN_DEPLOY": "true",
+        "DEPLOY_MODE": str(profile.get("build_mode") or "standard_maven"),
+        "DEPLOY_ARTIFACT_PATTERN": str(profile.get("artifact_pattern") or "*/target/*.zip"),
+        "DEPLOY_RELANG_CMD": str(profile.get("relang_command") or ""),
+        "DEPLOY_RELANG_WORKDIR": str(profile.get("relang_workdir") or ""),
+        "DEPLOY_RELANG_OUTPUT": str(profile.get("relang_output_pattern") or ""),
+        "DEPLOY_TARGET_HOST": str(server.get("host") or ""),
+        "DEPLOY_TARGET_PORT": str(server.get("port") or 22),
+        "DEPLOY_TARGET_USER": str(server.get("user") or ""),
+        "DEPLOY_TARGET_BIN_DIR": str(profile.get("remote_bin_dir") or ""),
+        "DEPLOY_TARGET_TMP_DIR": str(profile.get("remote_tmp_dir") or "/tmp/tma-deploy"),
+        "DEPLOY_UNZIP_SUBDIR": str(profile.get("unzip_subdir") or ""),
+        "DEPLOY_STRIP_TOP_DIR": "true" if profile.get("strip_top_dir") else "false",
+        "DEPLOY_BACKUP": "true" if profile.get("backup_before_deploy", True) else "false",
+        "DEPLOY_CLEAN": "true" if profile.get("clean_before_unzip") else "false",
+        "DEPLOY_POST_CMD": str(profile.get("post_deploy_cmd") or ""),
+        "DEPLOY_DRY_RUN": "true" if (body or {}).get("deploy_dry_run") else "false",
+    }
+    if server.get("auth_mode") == "password" and server.get("ssh_password"):
+        vars_out["DEPLOY_TARGET_PASSWORD"] = str(server.get("ssh_password"))
+    return vars_out
+
+
+def snapshot_deploy_progress() -> dict[str, Any]:
+    with DEPLOY_PROGRESS_LOCK:
+        snap = dict(DEPLOY_PROGRESS)
+        snap["logs"] = list(DEPLOY_PROGRESS.get("logs") or [])
+        return snap
+
+
+def _build_deploy_payload() -> dict[str, Any]:
+    with DEPLOY_CONFIG_LOCK:
+        dcfg = dm.load_deploy_config(DEPLOY_CONFIG_PATH)
+    with DEPLOY_STATE_LOCK:
+        dstate = dm.load_deploy_state(DEPLOY_STATE_PATH)
+    with CONFIG_LOCK:
+        pcfg = sp.load_config(CONFIG_PATH)
+    with STATE_LOCK:
+        pstate = sp.load_state(STATE_PATH)
+    proj_refs = []
+    for p in pcfg.get("projects") or []:
+        ps = (pstate.get("projects") or {}).get(p.get("id"), {})
+        proj_refs.append({
+            "id": p.get("id", ""),
+            "name": p.get("name", ""),
+            "last_version": ps.get("last_pipeline_version") or ps.get("last_version") or p.get("build_version") or "",
+            "last_pipeline_id": ps.get("last_pipeline_id") or "",
+            "last_pipeline_status": ps.get("last_pipeline_status") or "",
+        })
+    return {
+        "config": dm.mask_deploy_config_for_ui(dcfg),
+        "state": dstate,
+        "progress": snapshot_deploy_progress(),
+        "projects": proj_refs,
+    }
+
+
+def _run_deploy_job(
+    profile_id: str,
+    version: str,
+    dry_run: bool,
+    artifact_override: str,
+    pipeline_id: str,
+) -> None:
+    with DEPLOY_CONFIG_LOCK:
+        dcfg = dm.load_deploy_config(DEPLOY_CONFIG_PATH)
+    profile = next((p for p in dcfg["profiles"] if p.get("id") == profile_id), None)
+    if not profile:
+        return
+    server = next((s for s in dcfg["servers"] if s.get("id") == profile.get("target_server_id")), None)
+    if not server:
+        return
+    with CONFIG_LOCK:
+        pcfg = sp.load_config(CONFIG_PATH)
+    linked_project = None
+    if profile.get("project_id"):
+        linked_project = next((p for p in pcfg.get("projects") or [] if p.get("id") == profile.get("project_id")), None)
+
+    started_at = dm.utc_now_iso()
+    with DEPLOY_PROGRESS_LOCK:
+        DEPLOY_PROGRESS.update({
+            "running": True,
+            "profile_id": profile["id"],
+            "profile_name": profile["name"],
+            "server_name": server["name"],
+            "version": version,
+            "dry_run": dry_run,
+            "step": "prepare",
+            "percent": 2,
+            "detail": "Initialisation du deploiement...",
+            "started_at": started_at,
+            "finished_at": "",
+            "status": "running",
+            "logs": [],
+        })
+
+    def _cb(step: str, pct: int, detail: str) -> None:
+        with DEPLOY_PROGRESS_LOCK:
+            DEPLOY_PROGRESS["step"] = step
+            DEPLOY_PROGRESS["percent"] = pct
+            DEPLOY_PROGRESS["detail"] = detail
+            ts = datetime.now().strftime("%H:%M:%S")
+            DEPLOY_PROGRESS["logs"].append(f"[{ts}] {detail}")
+            if len(DEPLOY_PROGRESS["logs"]) > 200:
+                del DEPLOY_PROGRESS["logs"][:-200]
+
+    sp.append_log(
+        LOG_PATH,
+        "INFO",
+        f"[deploy:{profile['id']}] Demarrage {'dry-run' if dry_run else 'deploiement'} "
+        f"v='{version or 'N/A'}' -> {server['user']}@{server['host']}",
+    )
+
+    result = dm.execute_deployment(
+        profile=profile,
+        server=server,
+        version=version,
+        global_cfg=pcfg.get("global", {}),
+        linked_project=linked_project,
+        sp_module=sp,
+        dry_run=dry_run,
+        artifact_override=artifact_override,
+        pipeline_id=pipeline_id,
+        progress_cb=_cb,
+    )
+
+    with DEPLOY_STATE_LOCK:
+        dm.append_deploy_history(result, DEPLOY_STATE_PATH)
+
+    with DEPLOY_PROGRESS_LOCK:
+        DEPLOY_PROGRESS.update({
+            "running": False,
+            "step": "done" if result["status"] in ("success", "dry_run") else "error",
+            "percent": 100,
+            "detail": result["error"] if result["status"] == "failed" else (
+                "Simulation terminee avec succes." if result["status"] == "dry_run" else f"Deploye dans {result['remote_bin_dir']}"
+            ),
+            "finished_at": result["finished_at"],
+            "status": result["status"],
+            "logs": result["logs"][-200:],
+        })
+
+    sp.append_log(
+        LOG_PATH,
+        "INFO" if result["status"] in ("success", "dry_run") else "ERROR",
+        f"[deploy:{profile['id']}] Termine ({result['status']}) en {result['duration_sec']}s"
+        + (f" — {result['error']}" if result.get("error") else ""),
+    )
 
 
 def _safe_bg(fn: Any) -> None:

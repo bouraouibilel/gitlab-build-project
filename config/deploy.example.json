@@ -1,0 +1,59 @@
+{
+  "servers": [
+    {
+      "id": "recette-1",
+      "name": "Serveur Recette 1",
+      "host": "recette1.exemple.local",
+      "port": 22,
+      "user": "deploy",
+      "auth_mode": "key",
+      "ssh_key_path": "~/.ssh/id_ed25519",
+      "ssh_password": "",
+      "description": "Serveur applicatif de recette (SSH par cle)"
+    }
+  ],
+  "profiles": [
+    {
+      "id": "exemple-standard",
+      "name": "exemple-app (Standard)",
+      "enabled": true,
+      "project_id": "exemple-app",
+      "build_mode": "standard_maven",
+      "artifact_source": "build_server",
+      "artifact_pattern": "/opt/gitdata/tma-synch/{app}/{app}-{version}/*/target/*.zip",
+      "relang_enabled": false,
+      "relang_command": "",
+      "relang_workdir": "",
+      "relang_output_pattern": "",
+      "target_server_id": "recette-1",
+      "remote_bin_dir": "/opt/apps/{app}/bin",
+      "remote_tmp_dir": "/tmp/tma-deploy",
+      "backup_before_deploy": true,
+      "clean_before_unzip": false,
+      "strip_top_dir": false,
+      "unzip_subdir": "",
+      "post_deploy_cmd": "chmod +x {remote_bin_dir}/*.sh 2>/dev/null || true"
+    },
+    {
+      "id": "exemple-relang",
+      "name": "projet-relang (Maven + relang)",
+      "enabled": true,
+      "project_id": "",
+      "build_mode": "maven_relang",
+      "artifact_source": "build_server",
+      "artifact_pattern": "/opt/gitdata/tma-synch/{app}/{app}-{version}/target/*.zip",
+      "relang_enabled": true,
+      "relang_command": "relang --input {artifact_path} --output {output_dir}",
+      "relang_workdir": "{build_dir}",
+      "relang_output_pattern": "{output_dir}/*.zip",
+      "target_server_id": "recette-1",
+      "remote_bin_dir": "/opt/apps/{app}/bin",
+      "remote_tmp_dir": "/tmp/tma-deploy",
+      "backup_before_deploy": true,
+      "clean_before_unzip": false,
+      "strip_top_dir": false,
+      "unzip_subdir": "",
+      "post_deploy_cmd": ""
+    }
+  ]
+}

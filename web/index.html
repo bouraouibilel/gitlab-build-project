@@ -372,6 +372,7 @@
   .modal h3 { margin: 0 0 6px; font-size: 17px; }
   .modal-sub { font-size: 12px; color: var(--muted); margin-bottom: 14px; }
   .modal-wide { max-width: 980px; }
+  #buildModalBackdrop .modal { max-width: 900px; }
   .history-strip {
     display: flex;
     align-items: center;
@@ -415,6 +416,10 @@
     <button type="button" class="tab-btn active" id="tabBtnProjects" role="tab" aria-selected="true" onclick="switchTab('projects')">
       Projets &amp; Supervision
       <span class="tab-badge" id="tabBadgeProjects">0</span>
+    </button>
+    <button type="button" class="tab-btn" id="tabBtnDeploy" role="tab" aria-selected="false" onclick="switchTab('deploy')">
+      Config Déploiement
+      <span class="tab-badge" id="tabBadgeDeploy">0</span>
     </button>
     <button type="button" class="tab-btn" id="tabBtnGlobal" role="tab" aria-selected="false" onclick="switchTab('global')">
       Paramètres globaux
@@ -968,7 +973,325 @@
       </form>
     </section>
   </div>
+
+  <!-- ONGLET 3 : CONFIG DÉPLOIEMENT (BUILD / PIPELINE) -->
+  <div class="tab-panel" id="tabPanelDeploy" role="tabpanel">
+    <section class="card" style="background:#eff6ff; border-color:#bfdbfe; padding:12px 16px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+        <div>
+          <strong style="color:#1e40af;">Configuration de l'étape Déploiement (pipeline GitLab CI : <code>deploy_app_job</code>)</strong>
+          <div class="help" style="margin:3px 0 0; color:#1e3a8a;">
+            Définissez ici vos serveurs SSH cibles et vos profils <strong>Maven Standard</strong> (dézipper l'artifact dans <code>bin</code>) ou <strong>Maven + relang</strong>.
+            Cochez ensuite l'étape <strong>Déploiement</strong> dans la popup de Build pour l'exécuter dans la pipeline.
+          </div>
+        </div>
+        <button type="button" class="btn btn-sm" onclick="switchTab('projects')">&larr; Retour Projets &amp; Build</button>
+      </div>
+    </section>
+
+    <section class="kpi-strip">
+      <div class="kpi-card">
+        <div class="kpi-label">Profils de déploiement</div>
+        <div class="kpi-value" id="depKpiProfiles">0</div>
+        <div class="kpi-sub" id="depKpiRelang">0 avec relang</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Serveurs SSH</div>
+        <div class="kpi-value" id="depKpiServers">0</div>
+        <div class="kpi-sub" id="depKpiServersOk">0 testés OK</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Déploiements réussis</div>
+        <div class="kpi-value" id="depKpiSuccess">0</div>
+        <div class="kpi-sub" id="depKpiTotal">0 au total</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">État déploiement</div>
+        <div class="kpi-value" id="depKpiStatus" style="font-size:18px;">Inactif</div>
+        <div class="kpi-sub" id="depKpiStatusSub">Prêt</div>
+      </div>
+    </section>
+
+    <section class="card global-progress-card" id="deployProgressCard" style="display:none;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+        <strong id="deployProgressTitle">Déploiement en cours…</strong>
+        <span class="badge" id="deployProgressBadge">0%</span>
+      </div>
+      <div class="progress-track" style="margin:8px 0;">
+        <div class="progress-bar" id="deployProgressBar" style="width:0%;"></div>
+      </div>
+      <div class="help" id="deployProgressDetail" style="margin:0 0 8px;"></div>
+      <pre class="logs" id="deployProgressLogs" style="max-height:180px; margin:0;"></pre>
+    </section>
+
+    <!-- PROFILS DE DÉPLOIEMENT -->
+    <section class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+        <div>
+          <h2 style="margin:0;">Profils de déploiement</h2>
+          <p class="help" style="margin:4px 0 0;">Workflow <strong>Maven Standard</strong> (dézipper l'artifact dans le répertoire <code>bin</code>) ou <strong>Maven + relang</strong> (étape de build supplémentaire avant copie SSH).</p>
+        </div>
+        <button type="button" class="btn btn-primary" onclick="toggleDeployProfileForm(true)">+ Nouveau profil</button>
+      </div>
+
+      <div id="deployProfileFormWrap" style="display:none; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:14px; margin-bottom:14px;">
+        <h3 id="deployProfileFormTitle" style="margin-top:0;">Ajouter un profil de déploiement</h3>
+        <form id="deployProfileForm" onsubmit="saveDeployProfile(event)">
+          <input type="hidden" id="dpId">
+          <div class="form-grid">
+            <div>
+              <label for="dpName">Nom du profil *</label>
+              <input id="dpName" required placeholder="Ex: mon-appli-recette">
+            </div>
+            <div>
+              <label for="dpProjectId">Projet lié (optionnel)</label>
+              <select id="dpProjectId" onchange="onDeployProjectChange()">
+                <option value="">— Aucun (indépendant) —</option>
+              </select>
+            </div>
+            <div>
+              <label for="dpBuildMode">Process de build / packaging</label>
+              <select id="dpBuildMode" onchange="toggleRelangFields()">
+                <option value="standard_maven">Maven Standard (artifact → dézipper dans bin)</option>
+                <option value="maven_relang">Maven + relang (étape build relang supplémentaire)</option>
+              </select>
+            </div>
+            <div>
+              <label for="dpArtifactSource">Source de l'artifact (.zip)</label>
+              <select id="dpArtifactSource">
+                <option value="build_server">Serveur de build (SSH global)</option>
+                <option value="local_path">Chemin local (poste / conteneur)</option>
+                <option value="gitlab_artifact">Artifact pipeline GitLab CI</option>
+              </select>
+            </div>
+            <div style="grid-column: 1 / -1;">
+              <label for="dpArtifactPattern">Motif / chemin de l'artifact ZIP</label>
+              <input id="dpArtifactPattern" class="mono" placeholder="/opt/gitdata/tma-synch/{app}/{app}-{version}/*/target/*.zip">
+              <div class="help">Variables disponibles : <code>{app}</code>, <code>{version}</code>, <code>{safe_version}</code>, <code>{build_dir}</code>.</div>
+            </div>
+
+            <!-- SECTION CONDITIONNELLE RELANG -->
+            <div id="dpRelangSection" style="grid-column: 1 / -1; display:none; background:#eef2ff; border:1px solid #c7d2fe; border-radius:8px; padding:12px;">
+              <div style="font-weight:600; color:#3730a3; margin-bottom:8px;">Étape supplémentaire : relang</div>
+              <div class="form-grid">
+                <div style="grid-column: 1 / -1;">
+                  <label for="dpRelangCmd">Commande relang *</label>
+                  <input id="dpRelangCmd" class="mono" placeholder="relang --input {artifact_path} --output {output_dir}">
+                  <div class="help">Variables : <code>{artifact_path}</code>, <code>{artifact_dir}</code>, <code>{output_dir}</code>, <code>{build_dir}</code>, <code>{app}</code>, <code>{version}</code>.</div>
+                </div>
+                <div>
+                  <label for="dpRelangWorkdir">Répertoire d'exécution relang</label>
+                  <input id="dpRelangWorkdir" class="mono" placeholder="{build_dir}">
+                </div>
+                <div>
+                  <label for="dpRelangOutput">Motif artifact produit par relang</label>
+                  <input id="dpRelangOutput" class="mono" placeholder="{output_dir}/*.zip">
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label for="dpTargetServer">Serveur SSH cible *</label>
+              <select id="dpTargetServer">
+                <option value="">— Sélectionner un serveur —</option>
+              </select>
+            </div>
+            <div>
+              <label for="dpRemoteBinDir">Répertoire bin cible sur le serveur *</label>
+              <input id="dpRemoteBinDir" class="mono" required placeholder="/opt/apps/{app}/bin">
+            </div>
+            <div>
+              <label for="dpRemoteTmpDir">Répertoire temporaire (staging SCP)</label>
+              <input id="dpRemoteTmpDir" class="mono" placeholder="/tmp/tma-deploy">
+            </div>
+            <div>
+              <label for="dpUnzipSubdir">Sous-dossier à extraire du ZIP (optionnel)</label>
+              <input id="dpUnzipSubdir" class="mono" placeholder="ex: bin ou dist/bin">
+            </div>
+            <div style="grid-column: 1 / -1;">
+              <label for="dpPostDeployCmd">Commande post-déploiement (optionnelle)</label>
+              <input id="dpPostDeployCmd" class="mono" placeholder="chmod +x {remote_bin_dir}/*.sh 2>/dev/null || true">
+            </div>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:18px; margin-top:12px;">
+            <label class="check-row"><input type="checkbox" id="dpBackup" checked> Sauvegarder <code>bin</code> avant déploiement (.tar.gz)</label>
+            <label class="check-row"><input type="checkbox" id="dpClean"> Vider <code>bin</code> avant copie</label>
+            <label class="check-row"><input type="checkbox" id="dpStripTop"> Ignorer le dossier racine unique du ZIP</label>
+            <label class="check-row"><input type="checkbox" id="dpEnabled" checked> Profil activé</label>
+          </div>
+          <div style="margin-top:14px; display:flex; gap:8px;">
+            <button type="submit" class="btn btn-primary">Sauvegarder le profil</button>
+            <button type="button" class="btn" onclick="toggleDeployProfileForm(false)">Annuler</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Profil</th>
+              <th>Mode</th>
+              <th>Source artifact</th>
+              <th>Serveur &amp; rep bin</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="deployProfilesBody">
+            <tr><td colspan="5" style="color:#64748b;">Chargement…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- SERVEURS SSH CIBLES -->
+    <section class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+        <div>
+          <h2 style="margin:0;">Serveurs cibles (SSH)</h2>
+          <p class="help" style="margin:4px 0 0;">Accès SSH utilisé pour la copie SCP des artifacts et leur décompression dans le répertoire <code>bin</code> associé.</p>
+        </div>
+        <button type="button" class="btn btn-primary" onclick="toggleDeployServerForm(true)">+ Ajouter un serveur SSH</button>
+      </div>
+
+      <div id="deployServerFormWrap" style="display:none; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:14px; margin-bottom:14px;">
+        <h3 id="deployServerFormTitle" style="margin-top:0;">Ajouter un serveur SSH</h3>
+        <form id="deployServerForm" onsubmit="saveDeployServer(event)">
+          <input type="hidden" id="dsId">
+          <div class="form-grid">
+            <div>
+              <label for="dsName">Nom du serveur *</label>
+              <input id="dsName" required placeholder="Ex: Recette 1">
+            </div>
+            <div>
+              <label for="dsHost">Hôte / IP *</label>
+              <input id="dsHost" required class="mono" placeholder="recette1.exemple.local">
+            </div>
+            <div>
+              <label for="dsPort">Port SSH</label>
+              <input id="dsPort" type="number" min="1" max="65535" value="22">
+            </div>
+            <div>
+              <label for="dsUser">Utilisateur SSH *</label>
+              <input id="dsUser" required class="mono" placeholder="deploy">
+            </div>
+            <div>
+              <label for="dsAuthMode">Authentification</label>
+              <select id="dsAuthMode" onchange="toggleDeployServerAuthFields()">
+                <option value="key">Clé privée SSH</option>
+                <option value="agent">Agent SSH / défaut</option>
+                <option value="password">Mot de passe (sshpass)</option>
+              </select>
+            </div>
+            <div id="dsKeyWrap">
+              <label for="dsKeyPath">Chemin clé privée SSH</label>
+              <input id="dsKeyPath" class="mono" placeholder="~/.ssh/id_ed25519">
+            </div>
+            <div id="dsPassWrap" style="display:none;">
+              <label for="dsPassword">Mot de passe SSH</label>
+              <input id="dsPassword" type="password" placeholder="Laisser vide pour conserver">
+              <div class="help" id="dsPassStatus"></div>
+            </div>
+            <div style="grid-column: 1 / -1;">
+              <label for="dsDesc">Description (optionnelle)</label>
+              <input id="dsDesc" placeholder="Environnement, rôle, remarques…">
+            </div>
+          </div>
+          <div style="margin-top:14px; display:flex; gap:8px;">
+            <button type="submit" class="btn btn-primary">Sauvegarder le serveur</button>
+            <button type="button" class="btn" onclick="toggleDeployServerForm(false)">Annuler</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Nom</th>
+              <th>Connexion SSH</th>
+              <th>Auth</th>
+              <th>Statut SSH</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="deployServersBody">
+            <tr><td colspan="5" style="color:#64748b;">Chargement…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- HISTORIQUE DES DÉPLOIEMENTS -->
+    <section class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+        <h2 style="margin:0;">Historique des déploiements</h2>
+        <button type="button" class="btn" onclick="loadDeployData()">Actualiser</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Profil</th>
+              <th>Version</th>
+              <th>Mode</th>
+              <th>Serveur / rep bin</th>
+              <th>Statut</th>
+              <th>Durée</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="deployHistoryBody">
+            <tr><td colspan="8" style="color:#64748b;">Aucun déploiement enregistré.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
 </main>
+
+<!-- MODAL : LANCER UN DÉPLOIEMENT -->
+<div class="modal-backdrop" id="deployRunModalBackdrop">
+  <div class="modal">
+    <h3 id="deployRunModalTitle">Lancer un déploiement</h3>
+    <div class="modal-sub" id="deployRunModalSub"></div>
+    <form id="deployRunForm" onsubmit="submitDeployRun(event)">
+      <input type="hidden" id="drProfileId">
+      <div class="form-grid" style="grid-template-columns:1fr;">
+        <div>
+          <label for="drVersion">Version à déployer</label>
+          <input id="drVersion" class="mono" placeholder="Ex: 20271.1.0">
+        </div>
+        <div id="drPipelineWrap" style="display:none;">
+          <label for="drPipelineId">ID du pipeline GitLab (source GitLab Artifact)</label>
+          <input id="drPipelineId" class="mono" placeholder="Ex: 12345">
+        </div>
+        <div>
+          <label for="drArtifactOverride">Surcharge chemin/motif artifact (optionnel)</label>
+          <input id="drArtifactOverride" class="mono" placeholder="Laisser vide pour utiliser le motif du profil">
+        </div>
+        <label class="check-row"><input type="checkbox" id="drDryRun"> Mode simulation (dry-run — n'exécute rien sur le serveur)</label>
+      </div>
+      <div style="margin-top:16px; display:flex; gap:8px; justify-content:flex-end;">
+        <button type="button" class="btn" onclick="closeDeployRunModal()">Annuler</button>
+        <button type="submit" class="btn btn-success" id="drSubmitBtn">Lancer</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- MODAL : LOGS D'UN DÉPLOIEMENT -->
+<div class="modal-backdrop" id="deployLogsModalBackdrop">
+  <div class="modal" style="max-width:780px;">
+    <h3 id="deployLogsModalTitle">Logs du déploiement</h3>
+    <div class="modal-sub" id="deployLogsModalSub"></div>
+    <pre class="logs" id="deployLogsModalPre" style="max-height:420px; margin:10px 0;"></pre>
+    <div style="display:flex; justify-content:flex-end;">
+      <button type="button" class="btn" onclick="document.getElementById('deployLogsModalBackdrop').classList.remove('open')">Fermer</button>
+    </div>
+  </div>
+</div>
 
 <!-- MODAL : CHOISIR LIBREMENT VERSION + OVERRIDE SONAR KEY -->
 <div class="modal-backdrop" id="buildModalBackdrop">
@@ -1058,6 +1381,7 @@
           <div style="display:flex; gap:5px; flex-wrap:wrap;">
             <button type="button" class="btn btn-sm" onclick="applyStepPreset('full')">Complet</button>
             <button type="button" class="btn btn-sm" onclick="applyStepPreset('build_sonar')">Build + JaCoCo + Sonar</button>
+            <button type="button" class="btn btn-sm" onclick="applyStepPreset('build_deploy')">Build + Déploiement</button>
             <button type="button" class="btn btn-sm" onclick="applyStepPreset('sonar_only')">Sonar + Rapport</button>
             <button type="button" class="btn btn-sm" onclick="applyStepPreset('upload_only')">Upload Sonar seul</button>
             <button type="button" class="btn btn-sm" onclick="applyStepPreset('report_only')">Rapport seul</button>
@@ -1076,6 +1400,16 @@
           <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="sonar_report" checked onchange="onModalStepsChange()"> Extraction Sonar</label>
           <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="mantis" checked onchange="onModalStepsChange()"> Tickets GDA</label>
           <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="summary" checked onchange="onModalStepsChange()"> Synthèse RQL</label>
+          <label class="check-row" style="margin:0; font-weight:600; color:#1d4ed8;"><input type="checkbox" class="m-step-cb" value="deploy" onchange="onModalStepsChange()"> Déploiement</label>
+        </div>
+        <div id="mDeployHint" style="display:none; margin-top:8px; padding:8px 10px; border:1px solid #bfdbfe; border-radius:6px; background:#eff6ff; font-size:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span id="mDeployHintText">L'étape <code>deploy_app_job</code> s'exécutera en fin de pipeline avec le profil configuré pour ce projet.</span>
+            <div style="display:flex; align-items:center; gap:12px;">
+              <label class="check-row" style="margin:0; font-size:12px;"><input type="checkbox" id="mDeployDryRun"> Dry-run</label>
+              <a href="#deploy" onclick="document.getElementById('buildModalBackdrop').classList.remove('open'); switchTab('deploy'); return false;" style="color:#1d4ed8; font-weight:600;">Config Déploiement &rarr;</a>
+            </div>
+          </div>
         </div>
         <div class="help" id="mStepsHint" style="margin-top:6px;">Cochez uniquement les étapes souhaitées (ex: relancer juste l'extraction de vulnérabilités sans rebuilder).</div>
       </div>
@@ -1781,15 +2115,21 @@ function updateTabBadges() {
 
 function switchTab(tabName) {
   const isGlobal = tabName === "global";
-  document.getElementById("tabBtnProjects")?.classList.toggle("active", !isGlobal);
-  document.getElementById("tabBtnProjects")?.setAttribute("aria-selected", String(!isGlobal));
+  const isDeploy = tabName === "deploy";
+  const isProjects = !isGlobal && !isDeploy;
+  document.getElementById("tabBtnProjects")?.classList.toggle("active", isProjects);
+  document.getElementById("tabBtnProjects")?.setAttribute("aria-selected", String(isProjects));
+  document.getElementById("tabBtnDeploy")?.classList.toggle("active", isDeploy);
+  document.getElementById("tabBtnDeploy")?.setAttribute("aria-selected", String(isDeploy));
   document.getElementById("tabBtnGlobal")?.classList.toggle("active", isGlobal);
   document.getElementById("tabBtnGlobal")?.setAttribute("aria-selected", String(isGlobal));
-  document.getElementById("tabPanelProjects")?.classList.toggle("active", !isGlobal);
+  document.getElementById("tabPanelProjects")?.classList.toggle("active", isProjects);
+  document.getElementById("tabPanelDeploy")?.classList.toggle("active", isDeploy);
   document.getElementById("tabPanelGlobal")?.classList.toggle("active", isGlobal);
   try {
-    history.replaceState(null, "", isGlobal ? "#settings" : "#projects");
+    history.replaceState(null, "", isGlobal ? "#settings" : (isDeploy ? "#deploy" : "#projects"));
   } catch (_) {}
+  if (isDeploy) loadDeployData();
 }
 
 function renderProjects() {
@@ -2556,10 +2896,7 @@ async function toggleEnabled(id, enabled) {
     showToast(enabled ? "Synchronisation activée." : "Synchronisation désactivée.");
   } catch (err) {
     showToast(err.message, true);
-    if (window.location.hash === "#settings") {
-  switchTab("global");
-}
-loadAll();
+    loadAll();
   }
 }
 
@@ -2706,6 +3043,7 @@ function applyStepPreset(preset) {
   const map = {
     full: ["import", "build", "jacoco", "sonar", "diff", "ai_audit", "deps", "sonar_report", "mantis", "summary"],
     build_sonar: ["build", "jacoco", "sonar"],
+    build_deploy: ["build", "deploy"],
     sonar_only: ["sonar", "sonar_report", "mantis", "summary"],
     upload_only: ["sonar"],
     report_only: ["sonar_report", "summary"],
@@ -2721,7 +3059,7 @@ function applyStepPreset(preset) {
 
 function isStandaloneDiffSelection(steps) {
   if (!steps.includes("diff")) return false;
-  const nonDiffBuildSteps = ["import", "build", "jacoco", "sonar", "deps", "sonar_report", "mantis", "summary"];
+  const nonDiffBuildSteps = ["import", "build", "jacoco", "sonar", "deps", "sonar_report", "mantis", "summary", "deploy"];
   return !steps.some(s => nonDiffBuildSteps.includes(s));
 }
 
@@ -2784,6 +3122,20 @@ function updateCustomDiffPanel(steps) {
 
 function onModalStepsChange() {
   const steps = getSelectedModalSteps();
+  const deployHint = document.getElementById("mDeployHint");
+  if (deployHint) {
+    deployHint.style.display = steps.includes("deploy") ? "" : "none";
+    if (steps.includes("deploy")) {
+      const pid = document.getElementById("mProjId")?.value || "";
+      const prof = (deployData?.config?.profiles || []).find(p => p.project_id === pid && p.enabled);
+      const txt = document.getElementById("mDeployHintText");
+      if (txt) {
+        txt.innerHTML = prof
+          ? `Profil actif : <strong>${escapeHtml(prof.name)}</strong> (${prof.build_mode === "maven_relang" ? "Maven + relang" : "Maven Standard"}) &rarr; <code>${escapeHtml(prof.remote_bin_dir)}</code>`
+          : `⚠️ Aucun profil actif lié à ce projet — configurez-le dans <strong>Config Déploiement</strong>.`;
+      }
+    }
+  }
   const pushCheck = document.getElementById("mPushZe");
   const submitBtn = document.getElementById("mSubmitBtn");
   const hasImport = steps.includes("import");
@@ -3281,6 +3633,7 @@ async function submitBuildModal(e) {
   const sonarProjectDate = manualSonarDate || (pushZe && zeDump ? extractDateFromZePath(zeDump) : "");
   const mavenAliasOverride = document.getElementById("mMavenAlias")?.value || "";
   const skipTestsOverride = Boolean(document.getElementById("mSkipTests")?.checked);
+  const deployDryRun = Boolean(document.getElementById("mDeployDryRun")?.checked);
   const customDiffActive = isStandaloneDiffSelection(steps);
   const previousVersionOverride = customDiffActive ? (document.getElementById("mDiffBaseInput")?.value || "").trim() : "";
   const batch = collectModalMatrixBatch();
@@ -3296,6 +3649,7 @@ async function submitBuildModal(e) {
           sonar_project_date: manualSonarDate,
           maven_alias: mavenAliasOverride || undefined,
           skip_tests: skipTestsOverride,
+          deploy_dry_run: deployDryRun,
           previous_version: previousVersionOverride || undefined,
           batch
         }
@@ -3306,6 +3660,7 @@ async function submitBuildModal(e) {
           push_ze: pushZe && Boolean(zeDump),
           ze_dump: pushZe ? zeDump : "",
           build_version: customVer,
+          deploy_dry_run: deployDryRun,
           ref: gitRef,
           sonar_server_ids: serverIds,
           sonar_project_key: sonarKeyOverride,
@@ -3557,10 +3912,473 @@ async function loadAll() {
   }
 }
 
+// ===================== SECTION DÉPLOIEMENT =====================
+let deployData = { config: { servers: [], profiles: [] }, state: { history: [], server_status: {} }, progress: {}, projects: [] };
+let deployPollTimer = null;
+
+async function loadDeployData() {
+  try {
+    const data = await api("/api/deploy/config");
+    deployData = data;
+    renderDeploySection();
+    if (data.progress && data.progress.running) ensureDeployPolling();
+  } catch (err) {
+    showToast("Erreur chargement déploiement : " + err.message, true);
+  }
+}
+
+function ensureDeployPolling() {
+  if (deployPollTimer) return;
+  deployPollTimer = setInterval(async () => {
+    try {
+      const data = await api("/api/deploy/status");
+      deployData.progress = data.progress || {};
+      deployData.state.history = data.history || [];
+      deployData.state.server_status = data.server_status || {};
+      renderDeployProgress();
+      renderDeployHistory();
+      updateDeployKpis();
+      if (!deployData.progress.running) {
+        clearInterval(deployPollTimer);
+        deployPollTimer = null;
+        if (deployData.progress.status === "failed") {
+          showToast("Échec du déploiement : " + (deployData.progress.detail || ""), true);
+        } else {
+          showToast(deployData.progress.detail || "Déploiement terminé.");
+        }
+      }
+    } catch (_) {}
+  }, 1500);
+}
+
+function updateDeployKpis() {
+  const profiles = deployData.config.profiles || [];
+  const servers = deployData.config.servers || [];
+  const history = deployData.state.history || [];
+  const srvStatus = deployData.state.server_status || {};
+  const relangCount = profiles.filter(p => p.build_mode === "maven_relang" || p.relang_enabled).length;
+  const okSrv = servers.filter(s => srvStatus[s.id]?.ok).length;
+  const okRuns = history.filter(h => h.status === "success").length;
+  const prog = deployData.progress || {};
+
+  const badge = document.getElementById("tabBadgeDeploy");
+  if (badge) badge.textContent = String(profiles.length);
+  const el = id => document.getElementById(id);
+  if (el("depKpiProfiles")) el("depKpiProfiles").textContent = String(profiles.length);
+  if (el("depKpiRelang")) el("depKpiRelang").textContent = `${relangCount} avec relang`;
+  if (el("depKpiServers")) el("depKpiServers").textContent = String(servers.length);
+  if (el("depKpiServersOk")) el("depKpiServersOk").textContent = `${okSrv} testés OK`;
+  if (el("depKpiSuccess")) el("depKpiSuccess").textContent = String(okRuns);
+  if (el("depKpiTotal")) el("depKpiTotal").textContent = `${history.length} au total`;
+  if (el("depKpiStatus")) {
+    el("depKpiStatus").textContent = prog.running ? "En cours" : (prog.status === "failed" ? "Erreur" : (prog.status === "success" ? "Succès" : (prog.status === "dry_run" ? "Simulé" : "Inactif")));
+    el("depKpiStatusSub").textContent = prog.running ? `${prog.profile_name} (${prog.percent || 0}%)` : (prog.detail || "Prêt");
+  }
+}
+
+function renderDeployProgress() {
+  const card = document.getElementById("deployProgressCard");
+  if (!card) return;
+  const prog = deployData.progress || {};
+  if (!prog.running && !prog.status) {
+    card.style.display = "none";
+    return;
+  }
+  card.style.display = "";
+  const modeTag = prog.dry_run ? " [DRY-RUN]" : "";
+  document.getElementById("deployProgressTitle").textContent =
+    (prog.running ? "Déploiement en cours : " : "Dernier déploiement : ") +
+    `${prog.profile_name || "-"}${modeTag} → ${prog.server_name || "-"}`;
+  document.getElementById("deployProgressBadge").textContent =
+    prog.running ? `${prog.percent || 0}%` : (prog.status || "terminé").toUpperCase();
+  const bar = document.getElementById("deployProgressBar");
+  bar.style.width = `${prog.percent || 0}%`;
+  bar.style.background = prog.status === "failed" ? "#dc2626" : (prog.status === "dry_run" ? "#6366f1" : "#16a34a");
+  document.getElementById("deployProgressDetail").textContent = prog.detail || "";
+  document.getElementById("deployProgressLogs").textContent = (prog.logs || []).join("\n");
+}
+
+function renderDeploySelects() {
+  const projSel = document.getElementById("dpProjectId");
+  if (projSel) {
+    const cur = projSel.value;
+    projSel.innerHTML = `<option value="">— Aucun (indépendant) —</option>` +
+      (deployData.projects || []).map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join("");
+    projSel.value = cur;
+  }
+  const srvSel = document.getElementById("dpTargetServer");
+  if (srvSel) {
+    const cur = srvSel.value;
+    srvSel.innerHTML = `<option value="">— Sélectionner un serveur —</option>` +
+      (deployData.config.servers || []).map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} (${escapeHtml(s.user)}@${escapeHtml(s.host)})</option>`).join("");
+    srvSel.value = cur;
+  }
+}
+
+function renderDeployProfiles() {
+  const tbody = document.getElementById("deployProfilesBody");
+  if (!tbody) return;
+  const profiles = deployData.config.profiles || [];
+  const srvById = Object.fromEntries((deployData.config.servers || []).map(s => [s.id, s]));
+  if (!profiles.length) {
+    tbody.innerHTML = `<tr><td colspan="5" style="color:#64748b;">Aucun profil de déploiement. Cliquez sur « + Nouveau profil » pour en créer un.</td></tr>`;
+    return;
+  }
+  const srcLabels = { build_server: "Serveur de build", local_path: "Chemin local", gitlab_artifact: "Artifact GitLab" };
+  tbody.innerHTML = profiles.map(p => {
+    const srv = srvById[p.target_server_id];
+    const isRelang = p.build_mode === "maven_relang" || p.relang_enabled;
+    const modeBadge = isRelang
+      ? `<span class="badge" style="background:#e0e7ff;color:#3730a3;">Maven + relang</span>`
+      : `<span class="badge" style="background:#dcfce7;color:#166534;">Maven Standard</span>`;
+    const srvTxt = srv
+      ? `<strong>${escapeHtml(srv.name)}</strong><div class="mono" style="font-size:11px;color:#475569;">${escapeHtml(srv.user)}@${escapeHtml(srv.host)}:${escapeHtml(p.remote_bin_dir)}</div>`
+      : `<span style="color:#b91c1c;font-size:12px;">Aucun serveur cible</span>`;
+    return `<tr>
+      <td><strong>${escapeHtml(p.name)}</strong>${p.project_id ? `<div class="help" style="margin:2px 0 0;">Projet : ${escapeHtml(p.project_id)}</div>` : ""}</td>
+      <td>${modeBadge}</td>
+      <td><div>${escapeHtml(srcLabels[p.artifact_source] || p.artifact_source)}</div><div class="mono" style="font-size:11px;color:#64748b;word-break:break-all;">${escapeHtml(p.artifact_pattern || "")}</div></td>
+      <td>${srvTxt}</td>
+      <td style="white-space:nowrap;">
+        <button class="btn btn-sm btn-success" onclick="openDeployRunModal('${escapeHtml(p.id)}', false)">Déployer</button>
+        <button class="btn btn-sm" onclick="openDeployRunModal('${escapeHtml(p.id)}', true)">Simuler</button>
+        <button class="btn btn-sm" onclick="editDeployProfile('${escapeHtml(p.id)}')">Éditer</button>
+        <button class="btn btn-sm btn-danger" onclick="deleteDeployProfile('${escapeHtml(p.id)}')">Suppr.</button>
+      </td>
+    </tr>`;
+  }).join("");
+}
+
+function renderDeployServers() {
+  const tbody = document.getElementById("deployServersBody");
+  if (!tbody) return;
+  const servers = deployData.config.servers || [];
+  const statuses = deployData.state.server_status || {};
+  if (!servers.length) {
+    tbody.innerHTML = `<tr><td colspan="5" style="color:#64748b;">Aucun serveur SSH configuré. Cliquez sur « + Ajouter un serveur SSH ».</td></tr>`;
+    return;
+  }
+  const authLabels = { key: "Clé SSH", agent: "Agent SSH", password: "Mot de passe" };
+  tbody.innerHTML = servers.map(s => {
+    const st = statuses[s.id];
+    const stHtml = st
+      ? (st.ok
+          ? `<span class="badge" style="background:#dcfce7;color:#166534;">OK (${st.duration_ms}ms)</span><div class="help" style="margin:2px 0 0;">${escapeHtml(st.has_unzip ? "unzip OK" : "unzip manquant")}</div>`
+          : `<span class="badge" style="background:#fee2e2;color:#991b1b;">Échec</span><div class="help" style="margin:2px 0 0;color:#b91c1c;">${escapeHtml((st.message || "").slice(0, 80))}</div>`)
+      : `<span style="color:#64748b;font-size:12px;">Non testé</span>`;
+    return `<tr>
+      <td><strong>${escapeHtml(s.name)}</strong>${s.description ? `<div class="help" style="margin:2px 0 0;">${escapeHtml(s.description)}</div>` : ""}</td>
+      <td class="mono">${escapeHtml(s.user)}@${escapeHtml(s.host)}:${escapeHtml(String(s.port || 22))}</td>
+      <td>${escapeHtml(authLabels[s.auth_mode] || s.auth_mode)}${s.auth_mode === "key" && s.ssh_key_path ? `<div class="mono" style="font-size:11px;color:#64748b;">${escapeHtml(s.ssh_key_path)}</div>` : ""}</td>
+      <td>${stHtml}</td>
+      <td style="white-space:nowrap;">
+        <button class="btn btn-sm" onclick="testDeployServer('${escapeHtml(s.id)}', this)">Tester SSH</button>
+        <button class="btn btn-sm" onclick="editDeployServer('${escapeHtml(s.id)}')">Éditer</button>
+        <button class="btn btn-sm btn-danger" onclick="deleteDeployServer('${escapeHtml(s.id)}')">Suppr.</button>
+      </td>
+    </tr>`;
+  }).join("");
+}
+
+function renderDeployHistory() {
+  const tbody = document.getElementById("deployHistoryBody");
+  if (!tbody) return;
+  const hist = deployData.state.history || [];
+  if (!hist.length) {
+    tbody.innerHTML = `<tr><td colspan="8" style="color:#64748b;">Aucun déploiement enregistré.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = hist.map(h => {
+    const color = h.status === "success" ? "#dcfce7;color:#166534" : (h.status === "dry_run" ? "#e0e7ff;color:#3730a3" : "#fee2e2;color:#991b1b");
+    const label = h.status === "success" ? "Succès" : (h.status === "dry_run" ? "Simulation" : "Échec");
+    const mode = (h.build_mode === "maven_relang" || h.relang_enabled) ? "Maven + relang" : "Standard";
+    const dt = (h.started_at || "").replace("T", " ").replace("Z", "");
+    return `<tr>
+      <td class="mono" style="font-size:11px;">${escapeHtml(dt)}</td>
+      <td><strong>${escapeHtml(h.profile_name || h.profile_id)}</strong></td>
+      <td class="mono">${escapeHtml(h.version || "-")}</td>
+      <td>${escapeHtml(mode)}</td>
+      <td class="mono" style="font-size:11px;">${escapeHtml(h.server_name || h.server_host)}<br>${escapeHtml(h.remote_bin_dir || "")}</td>
+      <td><span class="badge" style="background:${color};">${label}</span></td>
+      <td class="mono">${escapeHtml(String(h.duration_sec ?? "-"))}s</td>
+      <td style="white-space:nowrap;">
+        <button class="btn btn-sm" onclick="viewDeployLogs('${escapeHtml(h.id)}')">Logs</button>
+        <button class="btn btn-sm btn-danger" onclick="deleteDeployHistory('${escapeHtml(h.id)}')">Suppr.</button>
+      </td>
+    </tr>`;
+  }).join("");
+}
+
+function renderDeploySection() {
+  updateDeployKpis();
+  renderDeployProgress();
+  renderDeploySelects();
+  renderDeployProfiles();
+  renderDeployServers();
+  renderDeployHistory();
+}
+
+function toggleRelangFields() {
+  const isRelang = document.getElementById("dpBuildMode").value === "maven_relang";
+  document.getElementById("dpRelangSection").style.display = isRelang ? "" : "none";
+}
+
+function onDeployProjectChange() {
+  const pid = document.getElementById("dpProjectId").value;
+  if (!pid) return;
+  const nameInput = document.getElementById("dpName");
+  if (!nameInput.value) {
+    const p = (deployData.projects || []).find(x => x.id === pid);
+    if (p) nameInput.value = p.name;
+  }
+}
+
+function toggleDeployProfileForm(show) {
+  const wrap = document.getElementById("deployProfileFormWrap");
+  wrap.style.display = show ? "" : "none";
+  if (show) {
+    renderDeploySelects();
+    document.getElementById("deployProfileForm").reset();
+    document.getElementById("dpId").value = "";
+    document.getElementById("dpBackup").checked = true;
+    document.getElementById("dpEnabled").checked = true;
+    document.getElementById("dpArtifactPattern").value = "/opt/gitdata/tma-synch/{app}/{app}-{version}/*/target/*.zip";
+    document.getElementById("dpRemoteBinDir").value = "/opt/apps/{app}/bin";
+    document.getElementById("dpRemoteTmpDir").value = "/tmp/tma-deploy";
+    document.getElementById("deployProfileFormTitle").textContent = "Ajouter un profil de déploiement";
+    toggleRelangFields();
+  }
+}
+
+function editDeployProfile(id) {
+  const p = (deployData.config.profiles || []).find(x => x.id === id);
+  if (!p) return;
+  toggleDeployProfileForm(true);
+  document.getElementById("deployProfileFormTitle").textContent = `Modifier : ${p.name}`;
+  document.getElementById("dpId").value = p.id;
+  document.getElementById("dpName").value = p.name || "";
+  document.getElementById("dpProjectId").value = p.project_id || "";
+  document.getElementById("dpBuildMode").value = p.build_mode || "standard_maven";
+  document.getElementById("dpArtifactSource").value = p.artifact_source || "build_server";
+  document.getElementById("dpArtifactPattern").value = p.artifact_pattern || "";
+  document.getElementById("dpRelangCmd").value = p.relang_command || "";
+  document.getElementById("dpRelangWorkdir").value = p.relang_workdir || "";
+  document.getElementById("dpRelangOutput").value = p.relang_output_pattern || "";
+  document.getElementById("dpTargetServer").value = p.target_server_id || "";
+  document.getElementById("dpRemoteBinDir").value = p.remote_bin_dir || "";
+  document.getElementById("dpRemoteTmpDir").value = p.remote_tmp_dir || "/tmp/tma-deploy";
+  document.getElementById("dpUnzipSubdir").value = p.unzip_subdir || "";
+  document.getElementById("dpPostDeployCmd").value = p.post_deploy_cmd || "";
+  document.getElementById("dpBackup").checked = Boolean(p.backup_before_deploy);
+  document.getElementById("dpClean").checked = Boolean(p.clean_before_unzip);
+  document.getElementById("dpStripTop").checked = Boolean(p.strip_top_dir);
+  document.getElementById("dpEnabled").checked = Boolean(p.enabled);
+  toggleRelangFields();
+}
+
+async function saveDeployProfile(e) {
+  e.preventDefault();
+  const id = document.getElementById("dpId").value.trim();
+  const payload = {
+    name: document.getElementById("dpName").value.trim(),
+    project_id: document.getElementById("dpProjectId").value,
+    build_mode: document.getElementById("dpBuildMode").value,
+    artifact_source: document.getElementById("dpArtifactSource").value,
+    artifact_pattern: document.getElementById("dpArtifactPattern").value.trim(),
+    relang_command: document.getElementById("dpRelangCmd").value.trim(),
+    relang_workdir: document.getElementById("dpRelangWorkdir").value.trim(),
+    relang_output_pattern: document.getElementById("dpRelangOutput").value.trim(),
+    target_server_id: document.getElementById("dpTargetServer").value,
+    remote_bin_dir: document.getElementById("dpRemoteBinDir").value.trim(),
+    remote_tmp_dir: document.getElementById("dpRemoteTmpDir").value.trim(),
+    unzip_subdir: document.getElementById("dpUnzipSubdir").value.trim(),
+    post_deploy_cmd: document.getElementById("dpPostDeployCmd").value.trim(),
+    backup_before_deploy: document.getElementById("dpBackup").checked,
+    clean_before_unzip: document.getElementById("dpClean").checked,
+    strip_top_dir: document.getElementById("dpStripTop").checked,
+    enabled: document.getElementById("dpEnabled").checked,
+  };
+  try {
+    const url = id ? `/api/deploy/profiles/${encodeURIComponent(id)}` : "/api/deploy/profiles";
+    const data = await api(url, { method: id ? "PUT" : "POST", body: JSON.stringify(payload) });
+    deployData = data;
+    toggleDeployProfileForm(false);
+    renderDeploySection();
+    showToast(id ? "Profil mis à jour." : "Profil créé.");
+  } catch (err) {
+    showToast("Erreur sauvegarde profil : " + err.message, true);
+  }
+}
+
+async function deleteDeployProfile(id) {
+  if (!confirm(`Supprimer le profil de déploiement '${id}' ?`)) return;
+  try {
+    deployData = await api(`/api/deploy/profiles/${encodeURIComponent(id)}`, { method: "DELETE" });
+    renderDeploySection();
+    showToast("Profil supprimé.");
+  } catch (err) {
+    showToast("Erreur suppression : " + err.message, true);
+  }
+}
+
+function toggleDeployServerAuthFields() {
+  const mode = document.getElementById("dsAuthMode").value;
+  document.getElementById("dsKeyWrap").style.display = mode === "key" ? "" : "none";
+  document.getElementById("dsPassWrap").style.display = mode === "password" ? "" : "none";
+}
+
+function toggleDeployServerForm(show) {
+  const wrap = document.getElementById("deployServerFormWrap");
+  wrap.style.display = show ? "" : "none";
+  if (show) {
+    document.getElementById("deployServerForm").reset();
+    document.getElementById("dsId").value = "";
+    document.getElementById("dsPort").value = "22";
+    document.getElementById("dsPassStatus").textContent = "";
+    document.getElementById("deployServerFormTitle").textContent = "Ajouter un serveur SSH";
+    toggleDeployServerAuthFields();
+  }
+}
+
+function editDeployServer(id) {
+  const s = (deployData.config.servers || []).find(x => x.id === id);
+  if (!s) return;
+  toggleDeployServerForm(true);
+  document.getElementById("deployServerFormTitle").textContent = `Modifier : ${s.name}`;
+  document.getElementById("dsId").value = s.id;
+  document.getElementById("dsName").value = s.name || "";
+  document.getElementById("dsHost").value = s.host || "";
+  document.getElementById("dsPort").value = String(s.port || 22);
+  document.getElementById("dsUser").value = s.user || "";
+  document.getElementById("dsAuthMode").value = s.auth_mode || "key";
+  document.getElementById("dsKeyPath").value = s.ssh_key_path || "";
+  document.getElementById("dsPassword").value = "";
+  document.getElementById("dsPassStatus").textContent = s.has_password ? "Mot de passe déjà enregistré." : "";
+  document.getElementById("dsDesc").value = s.description || "";
+  toggleDeployServerAuthFields();
+}
+
+async function saveDeployServer(e) {
+  e.preventDefault();
+  const id = document.getElementById("dsId").value.trim();
+  const payload = {
+    name: document.getElementById("dsName").value.trim(),
+    host: document.getElementById("dsHost").value.trim(),
+    port: Number(document.getElementById("dsPort").value || 22),
+    user: document.getElementById("dsUser").value.trim(),
+    auth_mode: document.getElementById("dsAuthMode").value,
+    ssh_key_path: document.getElementById("dsKeyPath").value.trim(),
+    ssh_password: document.getElementById("dsPassword").value,
+    description: document.getElementById("dsDesc").value.trim(),
+  };
+  try {
+    const url = id ? `/api/deploy/servers/${encodeURIComponent(id)}` : "/api/deploy/servers";
+    deployData = await api(url, { method: id ? "PUT" : "POST", body: JSON.stringify(payload) });
+    toggleDeployServerForm(false);
+    renderDeploySection();
+    showToast(id ? "Serveur mis à jour." : "Serveur SSH ajouté.");
+  } catch (err) {
+    showToast("Erreur sauvegarde serveur : " + err.message, true);
+  }
+}
+
+async function deleteDeployServer(id) {
+  if (!confirm(`Supprimer le serveur SSH '${id}' ?`)) return;
+  try {
+    deployData = await api(`/api/deploy/servers/${encodeURIComponent(id)}`, { method: "DELETE" });
+    renderDeploySection();
+    showToast("Serveur supprimé.");
+  } catch (err) {
+    showToast("Erreur suppression : " + err.message, true);
+  }
+}
+
+async function testDeployServer(id, btn) {
+  const prev = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "Test…"; }
+  try {
+    const data = await api(`/api/deploy/servers/${encodeURIComponent(id)}/test`, { method: "POST", body: "{}" });
+    deployData.state.server_status = data.server_status || {};
+    renderDeployServers();
+    updateDeployKpis();
+    showToast(data.result?.message || "Test terminé.", !data.result?.ok);
+  } catch (err) {
+    showToast("Erreur test SSH : " + err.message, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = prev || "Tester SSH"; }
+  }
+}
+
+function openDeployRunModal(profileId, dryRunDefault) {
+  const p = (deployData.config.profiles || []).find(x => x.id === profileId);
+  if (!p) return;
+  const linked = (deployData.projects || []).find(x => x.id === p.project_id);
+  document.getElementById("drProfileId").value = p.id;
+  document.getElementById("deployRunModalTitle").textContent = `${dryRunDefault ? "Simuler" : "Déployer"} : ${p.name}`;
+  document.getElementById("deployRunModalSub").textContent =
+    `Mode : ${p.build_mode === "maven_relang" ? "Maven + relang" : "Maven Standard"} | Cible : ${p.remote_bin_dir}`;
+  document.getElementById("drVersion").value = linked?.last_version || "";
+  document.getElementById("drPipelineId").value = linked?.last_pipeline_id || "";
+  document.getElementById("drPipelineWrap").style.display = p.artifact_source === "gitlab_artifact" ? "" : "none";
+  document.getElementById("drArtifactOverride").value = "";
+  document.getElementById("drDryRun").checked = Boolean(dryRunDefault);
+  document.getElementById("deployRunModalBackdrop").classList.add("open");
+}
+
+function closeDeployRunModal() {
+  document.getElementById("deployRunModalBackdrop").classList.remove("open");
+}
+
+async function submitDeployRun(e) {
+  e.preventDefault();
+  const profId = document.getElementById("drProfileId").value;
+  const payload = {
+    version: document.getElementById("drVersion").value.trim(),
+    pipeline_id: document.getElementById("drPipelineId").value.trim(),
+    artifact_override: document.getElementById("drArtifactOverride").value.trim(),
+    dry_run: document.getElementById("drDryRun").checked,
+  };
+  try {
+    await api(`/api/deploy/profiles/${encodeURIComponent(profId)}/run`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    closeDeployRunModal();
+    showToast(payload.dry_run ? "Simulation lancée." : "Déploiement lancé.");
+    ensureDeployPolling();
+  } catch (err) {
+    showToast("Impossible de lancer : " + err.message, true);
+  }
+}
+
+function viewDeployLogs(entryId) {
+  const h = (deployData.state.history || []).find(x => x.id === entryId);
+  if (!h) return;
+  document.getElementById("deployLogsModalTitle").textContent = `Logs — ${h.profile_name} (${h.version || "-"})`;
+  document.getElementById("deployLogsModalSub").textContent =
+    `${h.started_at || ""} | ${h.server_name || h.server_host} → ${h.remote_bin_dir} | Statut : ${h.status}`;
+  document.getElementById("deployLogsModalPre").textContent = (h.logs || []).join("\n") || "(aucun log)";
+  document.getElementById("deployLogsModalBackdrop").classList.add("open");
+}
+
+async function deleteDeployHistory(entryId) {
+  try {
+    const data = await api(`/api/deploy/history/${encodeURIComponent(entryId)}`, { method: "DELETE" });
+    deployData.state.history = data.history || [];
+    renderDeployHistory();
+    updateDeployKpis();
+  } catch (err) {
+    showToast("Erreur suppression historique : " + err.message, true);
+  }
+}
+
 if (window.location.hash === "#settings") {
   switchTab("global");
+} else if (window.location.hash === "#deploy") {
+  switchTab("deploy");
 }
 loadAll();
+loadDeployData();
 </script>
 </body>
 </html>
