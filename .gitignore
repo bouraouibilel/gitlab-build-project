@@ -20,4 +20,5 @@ repos.conf
 processed_zips.db
 processed_zips.json
 config/projects.json
+config/deploy.json
 projects-state.json

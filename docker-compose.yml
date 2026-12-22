@@ -20,8 +20,8 @@ services:
       WEB_PORT: "8090"
       # Decommenter si expose derriere Nginx sous /tma-sync
       WEB_BASE_PATH: "/tma-sync"
-      WEB_AUTH_USER: "admin"
-      WEB_AUTH_PASS: "CHANGE_ME"
+      WEB_AUTH_USER: "${WEB_AUTH_USER:-admin}"
+      WEB_AUTH_PASS: "${WEB_AUTH_PASS:-CHANGE_ME}"
     volumes:
       - ./config:/opt/tma-sync/config
       - ./state:/opt/tma-sync/state
