@@ -317,6 +317,7 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
     skip_tests_override = body.get("skip_tests")
     if skip_tests_override is not None:
         skip_tests_override = bool(skip_tests_override)
+    previous_version_override = (body.get("previous_version") or "").strip() or None
     sonar_server_ids_override = body.get("sonar_server_ids")
     selected_steps = body.get("steps") if isinstance(body.get("steps"), list) else None
     pipeline_mode = (body.get("pipeline_mode") or "full").strip()
@@ -379,6 +380,7 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
                     steps=selected_steps,
                     maven_alias_override=maven_alias_override,
                     skip_tests_override=skip_tests_override,
+                    previous_version_override=previous_version_override,
                 )
                 sp.save_state(state, STATE_PATH)
             set_project_progress(proj_id, "build", "Terminé", 100, f"Statut : {res.get('status')}", False)
@@ -408,6 +410,9 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
                 or None
             )
             eff_ref = ref_override or eff_version or None
+            eff_prev_ver = previous_version_override or sp.resolve_previous_sonar_version(
+                proj_state, eff_version or eff_ref or ""
+            ) or None
             pipeline = sp.trigger_gitlab_pipeline(
                 cfg["global"],
                 project,
@@ -422,6 +427,7 @@ def run_trigger_ci_job(proj_id: str, body: dict[str, Any]) -> dict[str, Any]:
                 steps=selected_steps,
                 maven_alias_override=maven_alias_override,
                 skip_tests_override=skip_tests_override,
+                previous_version_override=eff_prev_ver,
             )
             resolved_servers = sp.resolve_project_sonar_servers(
                 cfg["global"],

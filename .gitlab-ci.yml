@@ -449,6 +449,7 @@ diff_report_job:
     - |
       {
         emit_env REMOTE_GIT_DIR "${REMOTE_GIT_DIR}"
+        emit_env GIT_REPO_URL "${RESOLVED_GIT_URL}"
         emit_env CI_COMMIT_REF_NAME "${TARGET_VERSION}"
         emit_env PREVIOUS_VERSION "${PREVIOUS_VERSION}"
         emit_env TARGET_VERSION "${TARGET_VERSION}"
@@ -456,15 +457,29 @@ diff_report_job:
         emit_env REMOTE_REPORT_DIR "${REMOTE_REPORT_DIR}"
         cat <<'EOF'
       set -euo pipefail
-      if [ ! -d "${REMOTE_GIT_DIR}" ]; then
-        echo "Erreur : dossier de build introuvable pour la version ${TARGET_VERSION} (${REMOTE_GIT_DIR}). Executez d'abord l'etape Build." >&2
-        exit 1
+      DIFF_WORK_DIR="${REMOTE_GIT_DIR}"
+      if [ -d "${REMOTE_GIT_DIR}/.git" ] || [ -f "${REMOTE_GIT_DIR}/HEAD" ]; then
+        cd "${REMOTE_GIT_DIR}"
+        git fetch --tags origin >/dev/null 2>&1 || true
+      else
+        if [ -z "${GIT_REPO_URL:-}" ]; then
+          echo "Erreur : dossier de build introuvable (${REMOTE_GIT_DIR}) et GIT_REPO_URL vide." >&2
+          exit 1
+        fi
+        DIFF_WORK_DIR="${RESOLVED_WORK_DIR}/_diff_repo.git"
+        echo "Info : mode Diff autonome sans build prealable — synchronisation du miroir leger ${DIFF_WORK_DIR}..."
+        if [ -d "${DIFF_WORK_DIR}" ]; then
+          git -C "${DIFF_WORK_DIR}" fetch --all --tags --prune >/dev/null 2>&1 || true
+        else
+          git clone --bare "${GIT_REPO_URL}" "${DIFF_WORK_DIR}" >/dev/null 2>&1
+        fi
+        cd "${DIFF_WORK_DIR}"
       fi
-      cd "${REMOTE_GIT_DIR}"
       BASE_ARG=""
       if [ -n "${PREVIOUS_VERSION}" ]; then
         BASE_ARG="--base ${PREVIOUS_VERSION}"
       fi
+      echo "Comparaison Git Diff : base=${PREVIOUS_VERSION:-auto} -> cible=${TARGET_VERSION}"
       python3 "${RESOLVED_WORK_DIR}/scripts/generate-diff-report.py" ${BASE_ARG} --target "${TARGET_VERSION}" --output-dir "${REMOTE_REPORT_DIR}"
       EOF
       } | ssh -o StrictHostKeyChecking=no ${SSH_USER}@${SSH_HOST} bash -s

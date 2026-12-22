@@ -1061,6 +1061,7 @@
             <button type="button" class="btn btn-sm" onclick="applyStepPreset('sonar_only')">Sonar + Rapport</button>
             <button type="button" class="btn btn-sm" onclick="applyStepPreset('upload_only')">Upload Sonar seul</button>
             <button type="button" class="btn btn-sm" onclick="applyStepPreset('report_only')">Rapport seul</button>
+            <button type="button" class="btn btn-sm" onclick="applyStepPreset('diff_only')">Diff Git seul</button>
             <button type="button" class="btn btn-sm" onclick="applyStepPreset('audit_only')">Diff + Audit IA</button>
           </div>
         </div>
@@ -1077,6 +1078,26 @@
           <label class="check-row" style="margin:0;"><input type="checkbox" class="m-step-cb" value="summary" checked onchange="onModalStepsChange()"> Synthèse RQL</label>
         </div>
         <div class="help" id="mStepsHint" style="margin-top:6px;">Cochez uniquement les étapes souhaitées (ex: relancer juste l'extraction de vulnérabilités sans rebuilder).</div>
+      </div>
+
+      <div id="mCustomDiffGroup" style="display:none; margin-bottom:12px; padding:10px 12px; border:1.5px solid #93c5fd; border-radius:8px; background:#eff6ff;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
+          <strong style="font-size:12px; color:#1d4ed8;">Comparaison Git Diff personnalisée (sans build)</strong>
+          <span class="help" style="margin:0;">Réinitialisée automatiquement si vous cochez une autre étape.</span>
+        </div>
+        <div class="grid-2">
+          <div>
+            <label for="mDiffBaseSelect">Version de base (avant) — liste connue</label>
+            <select id="mDiffBaseSelect" onchange="if(this.value) document.getElementById('mDiffBaseInput').value=this.value;">
+              <option value="">-- Défaut : dernière version buildée sur Sonar --</option>
+            </select>
+          </div>
+          <div>
+            <label for="mDiffBaseInput">Version / Ref de base (PREVIOUS_VERSION)</label>
+            <input type="text" id="mDiffBaseInput" placeholder="ex: 2025.1.0.1 (vide = dernière version Sonar)">
+          </div>
+        </div>
+        <div class="help" id="mDiffCompareHint" style="margin-top:4px;">Par défaut, la comparaison s'effectue contre la dernière version buildée dans SonarQube.</div>
       </div>
 
       <div class="grid-2" style="margin-bottom:12px;">
@@ -2688,6 +2709,7 @@ function applyStepPreset(preset) {
     sonar_only: ["sonar", "sonar_report", "mantis", "summary"],
     upload_only: ["sonar"],
     report_only: ["sonar_report", "summary"],
+    diff_only: ["diff"],
     audit_only: ["diff", "ai_audit", "deps", "summary"],
   };
   const wanted = new Set(map[preset] || map.full);
@@ -2695,6 +2717,69 @@ function applyStepPreset(preset) {
     cb.checked = wanted.has(cb.value);
   });
   onModalStepsChange();
+}
+
+function isStandaloneDiffSelection(steps) {
+  if (!steps.includes("diff")) return false;
+  const nonDiffBuildSteps = ["import", "build", "jacoco", "sonar", "deps", "sonar_report", "mantis", "summary"];
+  return !steps.some(s => nonDiffBuildSteps.includes(s));
+}
+
+function getDefaultDiffBaseFromSonar(targetVer) {
+  const vers = [];
+  (currentModalVc?.sonar_versions || []).forEach(v => { if (v && !vers.includes(v)) vers.push(v); });
+  const srvs = currentModalVc?.sonar?.servers || (currentModalVc?.sonar ? [currentModalVc.sonar] : []);
+  srvs.forEach(s => {
+    (s?.versions || []).forEach(v => { if (v && !vers.includes(v)) vers.push(v); });
+    if (s?.last_version && !vers.includes(s.last_version)) vers.push(s.last_version);
+  });
+  if (!vers.length) return "";
+  const tv = (targetVer || "").trim();
+  const candidates = tv ? vers.filter(v => {
+    const c = compareVersionNums(v, tv);
+    return c !== null ? c < 0 : normalizeVerTag(v) !== normalizeVerTag(tv);
+  }) : vers;
+  const pool = candidates.length ? candidates : vers.filter(v => normalizeVerTag(v) !== normalizeVerTag(tv));
+  if (!pool.length) return "";
+  return pool.sort((a, b) => (compareVersionNums(b, a) ?? b.localeCompare(a)))[0];
+}
+
+function populateDiffBaseSelect(versions) {
+  const sel = document.getElementById("mDiffBaseSelect");
+  if (!sel) return;
+  const prevVal = sel.value;
+  sel.innerHTML = `<option value="">-- Défaut : dernière version buildée sur Sonar --</option>` +
+    (versions || []).map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join("");
+  if (prevVal && (versions || []).includes(prevVal)) sel.value = prevVal;
+}
+
+function updateCustomDiffPanel(steps) {
+  const group = document.getElementById("mCustomDiffGroup");
+  const baseIn = document.getElementById("mDiffBaseInput");
+  const baseSel = document.getElementById("mDiffBaseSelect");
+  const hint = document.getElementById("mDiffCompareHint");
+  if (!group) return;
+  const standalone = isStandaloneDiffSelection(steps);
+  const targetVer = (document.getElementById("mCustomVersion")?.value || "").trim();
+  const autoSonarBase = getDefaultDiffBaseFromSonar(targetVer);
+  if (standalone) {
+    const wasHidden = group.style.display === "none";
+    group.style.display = "block";
+    if (wasHidden && baseIn && !baseIn.value.trim() && autoSonarBase) {
+      baseIn.value = autoSonarBase;
+      if (baseSel) baseSel.value = autoSonarBase;
+    }
+    if (hint) {
+      hint.textContent = autoSonarBase
+        ? `Par défaut (dernière version Sonar) : ${autoSonarBase} → ${targetVer || "(cible)"}. Modifiable librement ci-dessus.`
+        : `Aucune version Sonar antérieure détectée — choisissez ou saisissez la version de base ci-dessus.`;
+    }
+  } else {
+    // Reset automatique a la conf par defaut de la pipeline des qu'une autre etape est selectionnee
+    group.style.display = "none";
+    if (baseIn) baseIn.value = "";
+    if (baseSel) baseSel.value = "";
+  }
 }
 
 function onModalStepsChange() {
@@ -2706,6 +2791,7 @@ function onModalStepsChange() {
     pushCheck.checked = false;
     toggleModalZeSelect();
   }
+  updateCustomDiffPanel(steps);
   const modeSel = document.getElementById("mPipelineMode");
   if (modeSel) {
     if (steps.length === 10) modeSel.value = "full";
@@ -2950,6 +3036,7 @@ function populateModalSelects(p, st, vc, isFilterRefresh = false) {
       const done = sonarVersSet.has(normalizeVerTag(v));
       return `<option value="${escapeHtml(v)}">${done ? "[✓ Déjà analysée] " : "[● À analyser] "}${escapeHtml(v)}</option>`;
     }).join("");
+  populateDiffBaseSelect(allVersionsArr);
 
   if (!isFilterRefresh) {
     const defaultVer = vc.suggested_version || (dumps[0]?.version) || st.last_detected_ref || p.build_version || vc.sonar?.last_version || "";
@@ -3194,6 +3281,8 @@ async function submitBuildModal(e) {
   const sonarProjectDate = manualSonarDate || (pushZe && zeDump ? extractDateFromZePath(zeDump) : "");
   const mavenAliasOverride = document.getElementById("mMavenAlias")?.value || "";
   const skipTestsOverride = Boolean(document.getElementById("mSkipTests")?.checked);
+  const customDiffActive = isStandaloneDiffSelection(steps);
+  const previousVersionOverride = customDiffActive ? (document.getElementById("mDiffBaseInput")?.value || "").trim() : "";
   const batch = collectModalMatrixBatch();
 
   try {
@@ -3207,6 +3296,7 @@ async function submitBuildModal(e) {
           sonar_project_date: manualSonarDate,
           maven_alias: mavenAliasOverride || undefined,
           skip_tests: skipTestsOverride,
+          previous_version: previousVersionOverride || undefined,
           batch
         }
       : {
@@ -3221,7 +3311,8 @@ async function submitBuildModal(e) {
           sonar_project_key: sonarKeyOverride,
           sonar_project_date: sonarProjectDate,
           maven_alias: mavenAliasOverride || undefined,
-          skip_tests: skipTestsOverride
+          skip_tests: skipTestsOverride,
+          previous_version: previousVersionOverride || undefined
         };
     const data = await api(`/api/projects/${encodeURIComponent(id)}/trigger-ci`, {
       method: "POST",

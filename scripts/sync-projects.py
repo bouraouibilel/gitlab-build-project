@@ -1866,6 +1866,50 @@ def resolve_maven_alias(
     return {"name": chosen_name, "java_home": "", "mvn_bin": ""}
 
 
+def resolve_previous_sonar_version(
+    proj_state: dict[str, Any] | None,
+    target_version: str,
+) -> str:
+    """
+    Determine la derniere version deja buildee dans SonarQube strictement inferieure
+    a target_version (ex: si Sonar a 2025.1.0.1 et cible=2025.3.0.2, retourne 2025.1.0.1
+    meme si Git contient 2025.2.1.5).
+    """
+    if not proj_state:
+        return ""
+    vc = proj_state.get("version_check") or {}
+    sonar_vers: list[str] = []
+    for v in vc.get("sonar_versions") or []:
+        if v and v not in sonar_vers:
+            sonar_vers.append(str(v).strip())
+    sonar_obj = vc.get("sonar") or {}
+    for srv in sonar_obj.get("servers") or [sonar_obj]:
+        if not isinstance(srv, dict):
+            continue
+        for v in srv.get("versions") or []:
+            sv = str(v).strip()
+            if sv and sv not in sonar_vers:
+                sonar_vers.append(sv)
+        lv = str(srv.get("last_version") or "").strip()
+        if lv and lv not in sonar_vers:
+            sonar_vers.append(lv)
+
+    if not sonar_vers:
+        return ""
+
+    target = (target_version or "").strip()
+    if target:
+        older = [v for v in sonar_vers if compare_versions(v, target) < 0]
+        if older:
+            return max(older, key=parse_version_key)
+        diff_vers = [v for v in sonar_vers if normalize_version_tag(v) != normalize_version_tag(target)]
+        if diff_vers:
+            return max(diff_vers, key=parse_version_key)
+        return ""
+
+    return max(sonar_vers, key=parse_version_key)
+
+
 def trigger_gitlab_pipeline(
     global_cfg: dict[str, Any],
     project: dict[str, Any],
@@ -1880,6 +1924,7 @@ def trigger_gitlab_pipeline(
     steps: list[str] | None = None,
     maven_alias_override: str | None = None,
     skip_tests_override: bool | None = None,
+    previous_version_override: str | None = None,
 ) -> dict[str, Any]:
     gitlab_url = (global_cfg.get("gitlab_url") or "").rstrip("/")
     ci_project_path, is_central, central_ref = resolve_ci_project_target(global_cfg, project)
@@ -1972,6 +2017,9 @@ def trigger_gitlab_pipeline(
         ci_vars["BUILD_WORK_ROOT"] = build_work_root
     if effective_sonar_key:
         ci_vars["SONAR_PROJECT_KEY"] = effective_sonar_key
+    eff_prev_ver = (previous_version_override or "").strip()
+    if eff_prev_ver:
+        ci_vars["PREVIOUS_VERSION"] = eff_prev_ver
     eff_sonar_date = (sonar_project_date or "").strip()
     if not eff_sonar_date and ze_dump_path:
         eff_sonar_date = extract_date_from_ze_path(ze_dump_path)
@@ -2589,6 +2637,7 @@ def sync_single_project(
     steps: list[str] | None = None,
     maven_alias_override: str | None = None,
     skip_tests_override: bool | None = None,
+    previous_version_override: str | None = None,
 ) -> dict[str, Any]:
     proj_id = project["id"]
     proj_name = project.get("name", proj_id)
@@ -2800,6 +2849,9 @@ def sync_single_project(
                 f"[{proj_name}] [ETAPE 4/4] Declenchement GitLab CI (mode={pipeline_mode}, ref={ref_to_use}, "
                 f"version={ver_to_build}, serveurs={sonar_server_ids_override or 'projet'})...",
             )
+            eff_prev_for_diff = (previous_version_override or "").strip() or resolve_previous_sonar_version(
+                proj_state, ver_to_build or ref_to_use or ""
+            )
             pipeline_info = trigger_gitlab_pipeline(
                 global_cfg,
                 project,
@@ -2814,6 +2866,7 @@ def sync_single_project(
                 steps=steps,
                 maven_alias_override=maven_alias_override,
                 skip_tests_override=skip_tests_override,
+                previous_version_override=eff_prev_for_diff or None,
             )
             resolved_servers = resolve_project_sonar_servers(
                 global_cfg,
