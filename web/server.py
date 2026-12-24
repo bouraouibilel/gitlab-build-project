@@ -990,9 +990,23 @@ class AppHandler(BaseHTTPRequestHandler):
         return parsed, path
 
     def do_GET(self) -> None:
+        parsed, path = self._parse_route()
+        if path == "/openapi.json":
+            host = self.headers.get("Host") or "localhost:8090"
+            proto = self.headers.get("X-Forwarded-Proto") or "http"
+            server_url = f"{proto}://{host}{BASE_PATH}"
+            raw = json.dumps(build_openapi_spec(server_url), indent=2, ensure_ascii=False).encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+
         if not self.check_auth():
             return
-        parsed, path = self._parse_route()
 
         if path in ("/", "/index.html"):
             html_path = WEB_DIR / "index.html"
@@ -2147,6 +2161,224 @@ def _resolve_deploy_ci_vars(project_id: str, body: dict[str, Any] | None = None)
     if server.get("auth_mode") == "password" and server.get("ssh_password"):
         vars_out["DEPLOY_TARGET_PASSWORD"] = str(server.get("ssh_password"))
     return vars_out
+
+
+def build_openapi_spec(server_url: str = "") -> dict[str, Any]:
+    """Construit la specification OpenAPI 3.0.3 (compatible Open WebUI External Tool Server)."""
+    return {
+        "openapi": "3.0.3",
+        "info": {
+            "title": "TMA Sync & GitLab CI API",
+            "version": "1.2.0",
+            "description": (
+                "API REST de pilotage des projets TMA, builds Maven/Sonar/GitLab CI, "
+                "rapports de diff et deploiements SSH. Authentification par token Bearer "
+                "selon le role : 'builder' (builds, sync, ajout/modif projets) ou 'admin' "
+                "(config globale, deploiement, suppression, gestion des tokens)."
+            ),
+        },
+        "servers": [{"url": server_url}] if server_url else [],
+        "components": {
+            "securitySchemes": {
+                "BearerAuth": {
+                    "type": "http",
+                    "scheme": "bearer",
+                    "description": "Token API cree dans Parametres globaux > Tokens API & Roles (tma_bld_... ou tma_adm_...).",
+                }
+            }
+        },
+        "security": [{"BearerAuth": []}],
+        "paths": {
+            "/api/auth/me": {
+                "get": {
+                    "operationId": "getCurrentAuth",
+                    "summary": "Retourne le role et le type d'authentification courants",
+                    "responses": {"200": {"description": "OK"}},
+                }
+            },
+            "/api/config": {
+                "get": {
+                    "operationId": "getProjectsAndStatus",
+                    "summary": "Liste tous les projets configures, leur etat Sonar/GitLab et la progression courante",
+                    "responses": {"200": {"description": "OK"}},
+                }
+            },
+            "/api/progress": {
+                "get": {
+                    "operationId": "getProgressAndLogs",
+                    "summary": "Retourne l'avancement en direct et les 100 dernieres lignes de logs",
+                    "responses": {"200": {"description": "OK"}},
+                }
+            },
+            "/api/logs": {
+                "get": {
+                    "operationId": "getLogs",
+                    "summary": "Retourne les dernieres lignes de logs du serveur",
+                    "responses": {"200": {"description": "OK"}},
+                }
+            },
+            "/api/processes": {
+                "get": {
+                    "operationId": "getRunningProcesses",
+                    "summary": "Liste les taches internes et processus en cours",
+                    "responses": {"200": {"description": "OK"}},
+                }
+            },
+            "/api/projects": {
+                "post": {
+                    "operationId": "createProject",
+                    "summary": "[builder] Ajouter un nouveau projet TMA",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["name"],
+                                    "properties": {
+                                        "name": {"type": "string"},
+                                        "ze_pattern": {"type": "string"},
+                                        "gitlab_repo_url": {"type": "string"},
+                                        "gitlab_project_path": {"type": "string"},
+                                        "enabled": {"type": "boolean"},
+                                        "auto_trigger_ci": {"type": "boolean"},
+                                        "maven_profiles": {"type": "string"},
+                                        "pom_subdir": {"type": "string"},
+                                        "sonar_project_key": {"type": "string"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"201": {"description": "Projet cree"}},
+                }
+            },
+            "/api/projects/{project_id}": {
+                "put": {
+                    "operationId": "updateProject",
+                    "summary": "[builder] Modifier un projet existant",
+                    "parameters": [{"name": "project_id", "in": "path", "required": True, "schema": {"type": "string"}}],
+                    "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object"}}}},
+                    "responses": {"200": {"description": "Projet mis a jour"}},
+                },
+                "delete": {
+                    "operationId": "deleteProject",
+                    "summary": "[admin] Supprimer un projet",
+                    "parameters": [{"name": "project_id", "in": "path", "required": True, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "Projet supprime"}, "403": {"description": "Role admin requis"}},
+                },
+            },
+            "/api/projects/{project_id}/branches": {
+                "get": {
+                    "operationId": "listProjectBranches",
+                    "summary": "Lister les branches GitLab d'un projet",
+                    "parameters": [{"name": "project_id", "in": "path", "required": True, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "OK"}},
+                }
+            },
+            "/api/projects/{project_id}/check-versions": {
+                "post": {
+                    "operationId": "checkProjectVersions",
+                    "summary": "[builder] Comparer les versions SonarQube vs Zone d'echange pour un projet",
+                    "parameters": [{"name": "project_id", "in": "path", "required": True, "schema": {"type": "string"}}],
+                    "requestBody": {"content": {"application/json": {"schema": {"type": "object"}}}},
+                    "responses": {"200": {"description": "OK"}},
+                }
+            },
+            "/api/projects/{project_id}/trigger-ci": {
+                "post": {
+                    "operationId": "triggerProjectPipeline",
+                    "summary": "[builder] Declencher un build / pipeline GitLab CI pour un projet",
+                    "parameters": [{"name": "project_id", "in": "path", "required": True, "schema": {"type": "string"}}],
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "build_version": {"type": "string", "description": "Version ou nom de branche a builder"},
+                                        "ref": {"type": "string", "description": "Tag ou branche Git exact"},
+                                        "steps": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                            "description": "Etapes: import, build, jacoco, sonar, diff, ai_audit, deps, sonar_report, mantis, summary, deploy",
+                                        },
+                                        "push_ze": {"type": "boolean"},
+                                        "skip_tests": {"type": "boolean"},
+                                        "previous_version": {"type": "string"},
+                                        "deploy_dry_run": {"type": "boolean"},
+                                        "async": {"type": "boolean"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Pipeline lance"}, "202": {"description": "Pipeline lance en asynchrone"}},
+                }
+            },
+            "/api/projects/{project_id}/pipeline-status": {
+                "get": {
+                    "operationId": "getProjectPipelineStatus",
+                    "summary": "Recuperer le statut du dernier pipeline GitLab CI d'un projet",
+                    "parameters": [{"name": "project_id", "in": "path", "required": True, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "OK"}},
+                }
+            },
+            "/api/check-all": {
+                "post": {
+                    "operationId": "checkAllVersions",
+                    "summary": "[builder] Verifier Sonar vs ZE pour tous les projets",
+                    "responses": {"200": {"description": "OK"}, "202": {"description": "Lance"}},
+                }
+            },
+            "/api/sync-all": {
+                "post": {
+                    "operationId": "syncAllProjects",
+                    "summary": "[builder] Lancer la synchronisation globale des projets actives",
+                    "responses": {"200": {"description": "OK"}, "202": {"description": "Lance"}},
+                }
+            },
+            "/api/config/global": {
+                "put": {
+                    "operationId": "updateGlobalConfig",
+                    "summary": "[admin] Modifier les parametres globaux",
+                    "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object"}}}},
+                    "responses": {"200": {"description": "OK"}, "403": {"description": "Role admin requis"}},
+                }
+            },
+            "/api/deploy/config": {
+                "get": {
+                    "operationId": "getDeployConfig",
+                    "summary": "Lire les profils de deploiement, serveurs SSH (mots de passe masques) et historique",
+                    "responses": {"200": {"description": "OK"}},
+                }
+            },
+            "/api/deploy/profiles/{profile_id}/run": {
+                "post": {
+                    "operationId": "runDeployProfile",
+                    "summary": "[admin] Executer ou simuler (dry_run) un profil de deploiement SSH",
+                    "parameters": [{"name": "profile_id", "in": "path", "required": True, "schema": {"type": "string"}}],
+                    "requestBody": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "version": {"type": "string"},
+                                        "dry_run": {"type": "boolean"},
+                                        "artifact_override": {"type": "string"},
+                                        "pipeline_id": {"type": "string"},
+                                    },
+                                }
+                            }
+                        }
+                    },
+                    "responses": {"202": {"description": "Deploiement lance"}, "403": {"description": "Role admin requis"}},
+                }
+            },
+        },
+    }
 
 
 def snapshot_deploy_progress() -> dict[str, Any]:
