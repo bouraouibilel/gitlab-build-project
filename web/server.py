@@ -40,6 +40,11 @@ assert _DEPLOY_SPEC and _DEPLOY_SPEC.loader
 dm = importlib.util.module_from_spec(_DEPLOY_SPEC)
 _DEPLOY_SPEC.loader.exec_module(dm)
 
+_TOKENS_SPEC = importlib.util.spec_from_file_location("api_tokens", ROOT_DIR / "scripts" / "api_tokens.py")
+assert _TOKENS_SPEC and _TOKENS_SPEC.loader
+at = importlib.util.module_from_spec(_TOKENS_SPEC)
+_TOKENS_SPEC.loader.exec_module(at)
+
 WEB_DIR = Path(__file__).resolve().parent
 CONFIG_LOCK = threading.Lock()
 STATE_LOCK = threading.Lock()
@@ -48,6 +53,7 @@ PROGRESS_LOCK = threading.Lock()
 DEPLOY_CONFIG_LOCK = threading.Lock()
 DEPLOY_STATE_LOCK = threading.Lock()
 DEPLOY_PROGRESS_LOCK = threading.Lock()
+TOKENS_LOCK = threading.Lock()
 PIPELINE_POLL_LOCK = threading.Lock()
 PIPELINE_LAST_POLLED: dict[str, float] = {}
 PIPELINE_POLLING_ACTIVE: set[str] = set()
@@ -58,6 +64,7 @@ STATE_PATH = sp.DEFAULT_STATE_PATH
 LOG_PATH = sp.DEFAULT_LOG_PATH
 DEPLOY_CONFIG_PATH = dm.DEFAULT_DEPLOY_CONFIG_PATH
 DEPLOY_STATE_PATH = dm.DEFAULT_DEPLOY_STATE_PATH
+TOKENS_PATH = at.DEFAULT_TOKENS_PATH
 
 DEPLOY_PROGRESS: dict[str, Any] = {
     "running": False,
@@ -886,9 +893,42 @@ class AppHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         pass
 
-    def check_auth(self) -> bool:
-        if not AUTH_USER and not AUTH_PASSWORD:
-            return True
+    def _extract_bearer_token(self) -> str:
+        x_tok = (self.headers.get("X-API-Token") or "").strip()
+        if x_tok:
+            return x_tok
+        auth_header = self.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            return auth_header[7:].strip()
+        return ""
+
+    def check_auth(self, required_role: str = "builder") -> bool:
+        self._auth_ctx = {"auth_type": "none", "role": "admin", "token_name": "", "token_id": ""}
+        bearer = self._extract_bearer_token()
+        if bearer:
+            with TOKENS_LOCK:
+                info = at.verify_token(bearer, TOKENS_PATH)
+            if not info:
+                self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "Token API invalide, desactive ou expire."})
+                return False
+            self._auth_ctx = {
+                "auth_type": "token",
+                "role": info["role"],
+                "token_name": info["name"],
+                "token_id": info["id"],
+            }
+            return self.require_role(required_role)
+
+        # Fallback sur l'authentification HTTP Basic (admin UI)
+        has_basic = bool(AUTH_USER or AUTH_PASSWORD)
+        if not has_basic:
+            with TOKENS_LOCK:
+                has_tokens = bool(at.list_tokens(TOKENS_PATH))
+            if not has_tokens:
+                return True
+            self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "Token API requis (Authorization: Bearer ... ou X-API-Token)."})
+            return False
+
         auth_header = self.headers.get("Authorization", "")
         if not auth_header.startswith("Basic "):
             self.send_response(HTTPStatus.UNAUTHORIZED)
@@ -905,10 +945,22 @@ class AppHandler(BaseHTTPRequestHandler):
             return False
 
         if hmac.compare_digest(user, AUTH_USER) and hmac.compare_digest(pwd, AUTH_PASSWORD):
+            self._auth_ctx = {"auth_type": "basic", "role": "admin", "token_name": user, "token_id": ""}
             return True
         self.send_response(HTTPStatus.UNAUTHORIZED)
         self.send_header("WWW-Authenticate", 'Basic realm="TMA Sync"')
         self.end_headers()
+        return False
+
+    def require_role(self, required_role: str) -> bool:
+        ctx = getattr(self, "_auth_ctx", None) or {"role": "builder"}
+        actual = str(ctx.get("role") or "builder")
+        if at.role_satisfies(actual, required_role):
+            return True
+        self.send_json(
+            HTTPStatus.FORBIDDEN,
+            {"error": f"Acces refuse : role '{required_role}' requis (role actuel : '{actual}')."},
+        )
         return False
 
     def send_json(self, status: int, payload: Any) -> None:
@@ -950,6 +1002,18 @@ class AppHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+            return
+
+        if path == "/api/auth/me":
+            self.send_json(HTTPStatus.OK, getattr(self, "_auth_ctx", {"auth_type": "none", "role": "admin"}))
+            return
+
+        if path == "/api/tokens":
+            if not self.require_role("admin"):
+                return
+            with TOKENS_LOCK:
+                items = at.list_tokens(TOKENS_PATH)
+            self.send_json(HTTPStatus.OK, {"tokens": items})
             return
 
         if path == "/api/config":
@@ -1143,6 +1207,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/config/global":
+            if not self.require_role("admin"):
+                return
             with CONFIG_LOCK:
                 cfg = sp.load_config(CONFIG_PATH)
                 token_keys = {k for k, _ in MASKED_GLOBAL_TOKENS}
@@ -1252,7 +1318,27 @@ class AppHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path.startswith("/api/tokens/"):
+            if not self.require_role("admin"):
+                return
+            tok_id = urllib.parse.unquote(path[len("/api/tokens/"):])
+            with TOKENS_LOCK:
+                updated = at.update_token(
+                    tok_id,
+                    enabled=body["enabled"] if "enabled" in body else None,
+                    name=body.get("name"),
+                    path=TOKENS_PATH,
+                )
+                items = at.list_tokens(TOKENS_PATH)
+            if not updated:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "Token API introuvable."})
+                return
+            self.send_json(HTTPStatus.OK, {"item": updated, "tokens": items})
+            return
+
         if path.startswith("/api/deploy/servers/"):
+            if not self.require_role("admin"):
+                return
             srv_id = urllib.parse.unquote(path[len("/api/deploy/servers/"):])
             try:
                 with DEPLOY_CONFIG_LOCK:
@@ -1269,6 +1355,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/deploy/profiles/"):
+            if not self.require_role("admin"):
+                return
             prof_id = urllib.parse.unquote(path[len("/api/deploy/profiles/"):])
             try:
                 with DEPLOY_CONFIG_LOCK:
@@ -1300,7 +1388,28 @@ class AppHandler(BaseHTTPRequestHandler):
 
         run_async = bool(body.get("async", False)) or (qs.get("async", ["0"])[0] in ("1", "true"))
 
+        if path == "/api/tokens":
+            if not self.require_role("admin"):
+                return
+            try:
+                expires_raw = body.get("expires_days")
+                expires_days = int(expires_raw) if expires_raw not in (None, "", 0, "0") else None
+                with TOKENS_LOCK:
+                    raw_tok, item = at.create_token(
+                        name=str(body.get("name") or ""),
+                        role=str(body.get("role") or "builder"),
+                        expires_days=expires_days,
+                        path=TOKENS_PATH,
+                    )
+                    items = at.list_tokens(TOKENS_PATH)
+                self.send_json(HTTPStatus.CREATED, {"token": raw_tok, "item": item, "tokens": items})
+            except ValueError as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
         if path == "/api/deploy/servers":
+            if not self.require_role("admin"):
+                return
             try:
                 with DEPLOY_CONFIG_LOCK:
                     dcfg = dm.load_deploy_config(DEPLOY_CONFIG_PATH)
@@ -1319,6 +1428,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/deploy/servers/") and path.endswith("/test"):
+            if not self.require_role("admin"):
+                return
             srv_id = urllib.parse.unquote(path[len("/api/deploy/servers/") : -len("/test")])
             with DEPLOY_CONFIG_LOCK:
                 dcfg = dm.load_deploy_config(DEPLOY_CONFIG_PATH)
@@ -1335,6 +1446,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/deploy/profiles":
+            if not self.require_role("admin"):
+                return
             try:
                 with DEPLOY_CONFIG_LOCK:
                     dcfg = dm.load_deploy_config(DEPLOY_CONFIG_PATH)
@@ -1353,6 +1466,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/deploy/profiles/") and path.endswith("/run"):
+            if not self.require_role("admin"):
+                return
             prof_id = urllib.parse.unquote(path[len("/api/deploy/profiles/") : -len("/run")])
             with DEPLOY_PROGRESS_LOCK:
                 if DEPLOY_PROGRESS.get("running"):
@@ -1446,6 +1561,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/gitlab/sync-ci-vars":
+            if not self.require_role("admin"):
+                return
             with CONFIG_LOCK:
                 cfg = sp.load_config(CONFIG_PATH)
             try:
@@ -1517,6 +1634,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/sonar/create-project":
+            if not self.require_role("admin"):
+                return
             sonar_key = (body.get("sonar_project_key") or "").strip()
             project_name = (body.get("project_name") or sonar_key).strip()
             server_ids = body.get("sonar_server_ids") if isinstance(body.get("sonar_server_ids"), list) else []
@@ -1853,6 +1972,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return
         parsed, path = self._parse_route()
         if path.startswith("/api/projects/") and "/history/" in path:
+            if not self.require_role("admin"):
+                return
             rest = path[len("/api/projects/"):]
             raw_proj_id, raw_pid = rest.split("/history/", 1)
             proj_id = urllib.parse.unquote(raw_proj_id)
@@ -1901,6 +2022,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/projects/"):
+            if not self.require_role("admin"):
+                return
             proj_id = urllib.parse.unquote(path[len("/api/projects/"):])
             with CONFIG_LOCK:
                 cfg = sp.load_config(CONFIG_PATH)
@@ -1918,7 +2041,22 @@ class AppHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path.startswith("/api/tokens/"):
+            if not self.require_role("admin"):
+                return
+            tok_id = urllib.parse.unquote(path[len("/api/tokens/"):])
+            with TOKENS_LOCK:
+                deleted = at.delete_token(tok_id, TOKENS_PATH)
+                items = at.list_tokens(TOKENS_PATH)
+            if not deleted:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "Token API introuvable."})
+                return
+            self.send_json(HTTPStatus.OK, {"deleted": tok_id, "tokens": items})
+            return
+
         if path.startswith("/api/deploy/servers/"):
+            if not self.require_role("admin"):
+                return
             srv_id = urllib.parse.unquote(path[len("/api/deploy/servers/"):])
             with DEPLOY_CONFIG_LOCK:
                 dcfg = dm.load_deploy_config(DEPLOY_CONFIG_PATH)
@@ -1932,6 +2070,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/deploy/profiles/"):
+            if not self.require_role("admin"):
+                return
             prof_id = urllib.parse.unquote(path[len("/api/deploy/profiles/"):])
             with DEPLOY_CONFIG_LOCK:
                 dcfg = dm.load_deploy_config(DEPLOY_CONFIG_PATH)
@@ -1945,6 +2085,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/deploy/history/"):
+            if not self.require_role("admin"):
+                return
             entry_id = urllib.parse.unquote(path[len("/api/deploy/history/"):])
             with DEPLOY_STATE_LOCK:
                 deleted, dstate = dm.delete_deploy_history_entry(entry_id, DEPLOY_STATE_PATH)

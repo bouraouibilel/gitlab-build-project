@@ -972,6 +972,99 @@
         </div>
       </form>
     </section>
+
+    <!-- TOKENS API & RÔLES -->
+    <section class="card" id="apiTokensCard">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+        <div>
+          <h2 style="margin:0;">Tokens API &amp; Rôles</h2>
+          <p class="help" style="margin:4px 0 0;">
+            Générez des tokens pour automatiser les actions via REST API (<code>Authorization: Bearer &lt;token&gt;</code> ou <code>X-API-Token</code>) :
+            <strong><code>builder</code></strong> (builds, sync, ajout/modif projets) ou <strong><code>admin</code></strong> (tout + config globale, déploiement, suppression et gestion des tokens).
+          </p>
+        </div>
+        <button type="button" class="btn btn-sm" onclick="loadApiTokens()">Actualiser</button>
+      </div>
+
+      <form onsubmit="createApiToken(event)" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px; margin-bottom:12px;">
+        <div class="form-grid" style="align-items:end;">
+          <div>
+            <label for="tokName">Nom du token *</label>
+            <input id="tokName" required placeholder="Ex: ci-jenkins-build ou ops-admin">
+          </div>
+          <div>
+            <label for="tokRole">Rôle</label>
+            <select id="tokRole">
+              <option value="builder">Build &amp; Projets (builder)</option>
+              <option value="admin">Administration &amp; Déploiement (admin)</option>
+            </select>
+          </div>
+          <div>
+            <label for="tokExpiresDays">Expiration (jours, vide = illimitée)</label>
+            <input id="tokExpiresDays" type="number" min="1" max="3650" placeholder="Ex: 90">
+          </div>
+          <div>
+            <button type="submit" class="btn btn-primary" style="width:100%;">Générer le token</button>
+          </div>
+        </div>
+      </form>
+
+      <div id="tokRevealBox" style="display:none; background:#fef3c7; border:1.5px solid #f59e0b; border-radius:8px; padding:12px; margin-bottom:12px;">
+        <div style="font-weight:700; color:#92400e; margin-bottom:6px;">⚠️ Copiez ce token maintenant — il ne sera plus affiché !</div>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <input id="tokRevealValue" type="text" readonly class="mono" style="flex:1; min-width:260px; background:#fff; font-weight:600;">
+          <button type="button" class="btn btn-sm btn-primary" onclick="copyRevealedToken()">Copier</button>
+          <button type="button" class="btn btn-sm" onclick="document.getElementById('tokRevealBox').style.display='none'">Fermer</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Nom</th>
+              <th>Préfixe</th>
+              <th>Rôle</th>
+              <th>Créé le</th>
+              <th>Dernière utilisation</th>
+              <th>Expiration</th>
+              <th>Statut</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="apiTokensBody">
+            <tr><td colspan="8" style="color:#64748b;">Chargement…</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <details style="margin-top:12px;">
+        <summary style="cursor:pointer; font-size:12.5px; font-weight:600; color:#334155;">Exemples d'appels API (curl)</summary>
+        <pre class="logs" style="margin-top:8px; font-size:11.5px;"># Token BUILDER : ajouter un projet
+curl -X POST "$URL/api/projects" \
+  -H "Authorization: Bearer tma_bld_..." \
+  -H "Content-Type: application/json" \
+  -d '{"name":"mon-appli","ze_pattern":"/TMA/MON_APPLI/*/LIVRAISONS/*_dump/*.zip"}'
+
+# Token BUILDER : lancer un build / pipeline
+curl -X POST "$URL/api/projects/mon-appli/trigger-ci" \
+  -H "Authorization: Bearer tma_bld_..." \
+  -H "Content-Type: application/json" \
+  -d '{"build_version":"2027.1.0","steps":["build","jacoco","sonar"]}'
+
+# Token ADMIN : modifier la config globale
+curl -X PUT "$URL/api/config/global" \
+  -H "Authorization: Bearer tma_adm_..." \
+  -H "Content-Type: application/json" \
+  -d '{"sync_interval_minutes":30}'
+
+# Token ADMIN : lancer un déploiement (ou dry-run)
+curl -X POST "$URL/api/deploy/profiles/exemple-standard/run" \
+  -H "Authorization: Bearer tma_adm_..." \
+  -H "Content-Type: application/json" \
+  -d '{"version":"2027.1.0","dry_run":true}'</pre>
+      </details>
+    </section>
   </div>
 
   <!-- ONGLET 3 : CONFIG DÉPLOIEMENT (BUILD / PIPELINE) -->
@@ -2134,6 +2227,7 @@ function switchTab(tabName) {
     history.replaceState(null, "", isGlobal ? "#settings" : (isDeploy ? "#deploy" : "#projects"));
   } catch (_) {}
   if (isDeploy) loadDeployData();
+  if (isGlobal) loadApiTokens();
 }
 
 function renderProjects() {
@@ -4421,6 +4515,106 @@ async function deleteDeployHistory(entryId) {
   }
 }
 
+async function loadApiTokens() {
+  const tbody = document.getElementById("apiTokensBody");
+  if (!tbody) return;
+  try {
+    const data = await api("/api/tokens");
+    renderApiTokens(data.tokens || []);
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="8" style="color:#64748b;">${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+
+function renderApiTokens(tokens) {
+  const tbody = document.getElementById("apiTokensBody");
+  if (!tbody) return;
+  if (!tokens.length) {
+    tbody.innerHTML = `<tr><td colspan="8" style="color:#64748b;">Aucun token API créé.</td></tr>`;
+    return;
+  }
+  const fmt = s => s ? s.replace("T", " ").replace("Z", "") : "—";
+  tbody.innerHTML = tokens.map(t => {
+    const roleBadge = t.role === "admin"
+      ? `<span class="badge" style="background:#fee2e2;color:#991b1b;">admin</span>`
+      : `<span class="badge" style="background:#dbeafe;color:#1e40af;">builder</span>`;
+    const statusBadge = t.expired
+      ? `<span class="badge" style="background:#e2e8f0;color:#475569;">Expiré</span>`
+      : (t.enabled
+          ? `<span class="badge" style="background:#dcfce7;color:#166534;">Actif</span>`
+          : `<span class="badge" style="background:#fef3c7;color:#92400e;">Désactivé</span>`);
+    return `<tr>
+      <td><strong>${escapeHtml(t.name)}</strong></td>
+      <td class="mono">${escapeHtml(t.prefix)}</td>
+      <td>${roleBadge}</td>
+      <td class="mono" style="font-size:11px;">${escapeHtml(fmt(t.created_at))}</td>
+      <td class="mono" style="font-size:11px;">${escapeHtml(fmt(t.last_used_at))}</td>
+      <td class="mono" style="font-size:11px;">${escapeHtml(t.expires_at ? fmt(t.expires_at) : "Illimitée")}</td>
+      <td>${statusBadge}</td>
+      <td style="white-space:nowrap;">
+        <button class="btn btn-sm" onclick="toggleApiToken('${escapeHtml(t.id)}', ${t.enabled ? "false" : "true"})">${t.enabled ? "Désactiver" : "Activer"}</button>
+        <button class="btn btn-sm btn-danger" onclick="deleteApiToken('${escapeHtml(t.id)}', '${escapeHtml(t.name)}')">Révoquer</button>
+      </td>
+    </tr>`;
+  }).join("");
+}
+
+async function createApiToken(e) {
+  e.preventDefault();
+  const name = document.getElementById("tokName").value.trim();
+  const role = document.getElementById("tokRole").value;
+  const expRaw = document.getElementById("tokExpiresDays").value.trim();
+  try {
+    const payload = { name, role };
+    if (expRaw) payload.expires_days = Number(expRaw);
+    const data = await api("/api/tokens", { method: "POST", body: JSON.stringify(payload) });
+    document.getElementById("tokRevealValue").value = data.token || "";
+    document.getElementById("tokRevealBox").style.display = "";
+    document.getElementById("tokName").value = "";
+    document.getElementById("tokExpiresDays").value = "";
+    renderApiTokens(data.tokens || []);
+    showToast(`Token '${name}' (${role}) créé.`);
+  } catch (err) {
+    showToast("Erreur création token : " + err.message, true);
+  }
+}
+
+function copyRevealedToken() {
+  const inp = document.getElementById("tokRevealValue");
+  if (!inp || !inp.value) return;
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(inp.value).then(() => showToast("Token copié dans le presse-papiers."));
+  } else {
+    inp.select();
+    document.execCommand("copy");
+    showToast("Token copié.");
+  }
+}
+
+async function toggleApiToken(id, enabled) {
+  try {
+    const data = await api(`/api/tokens/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    });
+    renderApiTokens(data.tokens || []);
+    showToast(enabled ? "Token activé." : "Token désactivé.");
+  } catch (err) {
+    showToast("Erreur : " + err.message, true);
+  }
+}
+
+async function deleteApiToken(id, name) {
+  if (!confirm(`Révoquer définitivement le token '${name}' ?`)) return;
+  try {
+    const data = await api(`/api/tokens/${encodeURIComponent(id)}`, { method: "DELETE" });
+    renderApiTokens(data.tokens || []);
+    showToast("Token révoqué.");
+  } catch (err) {
+    showToast("Erreur : " + err.message, true);
+  }
+}
+
 if (window.location.hash === "#settings") {
   switchTab("global");
 } else if (window.location.hash === "#deploy") {
@@ -4428,6 +4622,7 @@ if (window.location.hash === "#settings") {
 }
 loadAll();
 loadDeployData();
+loadApiTokens();
 </script>
 </body>
 </html>
