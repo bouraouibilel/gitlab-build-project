@@ -1306,6 +1306,10 @@
           <input type="checkbox" id="mFilterReleasesOnly" checked onchange="applyModalVersionFilters()">
           Versions release uniquement
         </label>
+        <label class="check-row" style="margin:0; font-size:12.5px;" title="Exclut les branches GitLab par défaut. Décochez pour afficher et sélectionner une branche pour les différentes étapes de build.">
+          <input type="checkbox" id="mFilterExcludeBranches" checked onchange="applyModalVersionFilters()">
+          Exclure branches
+        </label>
         <div style="display:flex; align-items:center; gap:6px; flex:1; min-width:210px;">
           <label for="mFilterMinVer" style="margin:0; font-size:12px; white-space:nowrap;">Versions &gt; à :</label>
           <input type="text" id="mFilterMinVer" placeholder="ex: 2026.1.0 (vide = toutes)" style="padding:5px 8px; font-size:12px;" oninput="applyModalVersionFilters()">
@@ -1354,7 +1358,7 @@
         </div>
       </div>
 
-      <div style="margin-bottom:12px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; background:#f8fafc;">
+      <div id="mBranchSection" style="display:none; margin-bottom:12px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; background:#f8fafc;">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
           <label for="mBranchSelect" style="margin:0; font-size:12px; font-weight:700;">Branche GitLab (tester un fix ou une branche précise)</label>
           <div style="display:flex; align-items:center; gap:8px;">
@@ -3235,6 +3239,14 @@ function matchesModalVersionFilter(ver) {
 }
 
 function applyModalVersionFilters() {
+  const excludeBranches = Boolean(document.getElementById("mFilterExcludeBranches")?.checked);
+  const branchSec = document.getElementById("mBranchSection");
+  if (branchSec) {
+    branchSec.style.display = excludeBranches ? "none" : "";
+  }
+  if (!excludeBranches && !(currentModalBranches || []).length && currentModalProject) {
+    refreshModalBranches(true);
+  }
   if (!currentModalProject) return;
   populateModalSelects(currentModalProject, currentModalState, currentModalVc, true);
 }
@@ -3382,13 +3394,25 @@ function populateModalSelects(p, st, vc, isFilterRefresh = false) {
     statsEl.textContent = `${filteredVersions.length} / ${allVersionsArr.length} version(s)`;
   }
 
+  const excludeBranches = Boolean(document.getElementById("mFilterExcludeBranches")?.checked);
+  const branchOpts = (!excludeBranches && (currentModalBranches || []).length)
+    ? (currentModalBranches || []).map(b => {
+        const dt = b.date ? ` (${b.date})` : "";
+        return `<option value="branch:${escapeHtml(b.name)}" data-branch="${escapeHtml(b.name)}" data-date="${escapeHtml(b.date || "")}">[Branche] ${escapeHtml(b.name)}${escapeHtml(dt)}</option>`;
+      }).join("")
+    : "";
+
   const verSel = document.getElementById("mVersionSelect");
   verSel.innerHTML = `<option value="">-- Choisir ou saisir librement à droite --</option>` +
     filteredVersions.map(v => {
       const done = sonarVersSet.has(normalizeVerTag(v));
       return `<option value="${escapeHtml(v)}">${done ? "[✓ Déjà analysée] " : "[● À analyser] "}${escapeHtml(v)}</option>`;
-    }).join("");
-  populateDiffBaseSelect(allVersionsArr);
+    }).join("") +
+    (branchOpts ? `<optgroup label="Branches GitLab">${branchOpts}</optgroup>` : "");
+  const diffCandidates = excludeBranches
+    ? allVersionsArr
+    : allVersionsArr.concat((currentModalBranches || []).map(b => b.name).filter(Boolean));
+  populateDiffBaseSelect(Array.from(new Set(diffCandidates)));
 
   if (!isFilterRefresh) {
     const defaultVer = vc.suggested_version || (dumps[0]?.version) || st.last_detected_ref || p.build_version || vc.sonar?.last_version || "";
@@ -3426,6 +3450,10 @@ function openBuildModal(id) {
   document.getElementById("mSonarOverrideInfo").textContent = "Permet de cibler un autre projet/clé SonarQube sans modifier la config par défaut.";
   const relCb = document.getElementById("mFilterReleasesOnly");
   if (relCb) relCb.checked = true;
+  const exBrCb = document.getElementById("mFilterExcludeBranches");
+  if (exBrCb) exBrCb.checked = true;
+  const branchSec = document.getElementById("mBranchSection");
+  if (branchSec) branchSec.style.display = "none";
   const minIn = document.getElementById("mFilterMinVer");
   if (minIn) minIn.value = "";
 
@@ -3551,6 +3579,9 @@ async function refreshModalBranches(silent = false) {
     currentModalBranches = data.branches || [];
     if (currentState[id]) currentState[id].known_git_branches = currentModalBranches;
     filterModalBranches();
+    if (!document.getElementById("mFilterExcludeBranches")?.checked && currentModalProject) {
+      populateModalSelects(currentModalProject, currentModalState, currentModalVc, true);
+    }
     if (!silent) showToast(`${currentModalBranches.length} branche(s) GitLab chargée(s).`);
   } catch (err) {
     if (!silent) showToast("Erreur chargement branches : " + err.message, true);
@@ -3578,8 +3609,26 @@ function onModalBranchPick() {
 }
 
 function onModalVersionPick() {
-  const v = document.getElementById("mVersionSelect").value;
+  const sel = document.getElementById("mVersionSelect");
+  const v = sel.value;
   const dateEl = document.getElementById("mSonarDate");
+  const opt = sel.options[sel.selectedIndex];
+  const branchName = opt?.getAttribute("data-branch");
+  if (branchName) {
+    const dt = opt?.getAttribute("data-date") || "";
+    document.getElementById("mGitRef").value = branchName;
+    document.getElementById("mCustomVersion").value = branchName.replace(/\//g, "-");
+    const pushCheck = document.getElementById("mPushZe");
+    const dumpSel = document.getElementById("mZeDump");
+    if (pushCheck) pushCheck.checked = false;
+    if (dumpSel) dumpSel.disabled = true;
+    if (dateEl) dateEl.value = dt;
+    const brSel = document.getElementById("mBranchSelect");
+    if (brSel) brSel.value = branchName;
+    updateModalAlreadyScannedState();
+    updateModalMavenAliasHint();
+    return;
+  }
   if (v) {
     document.getElementById("mCustomVersion").value = v;
     document.getElementById("mGitRef").value = v;

@@ -136,6 +136,37 @@ def build_markdown(report: dict) -> str:
 
 
 HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$")
+POM_VERSION_TAG_RE = re.compile(
+    r"^\s*<(version|revision|[A-Za-z0-9_.\-]+\.version)>([^<]*)</\1>\s*$"
+)
+WS_RE = re.compile(r"\s+")
+
+
+def _is_pom_file(path: str) -> bool:
+    return Path(path).name.lower() == "pom.xml"
+
+
+def _is_ws_only_pair(old_text: str, new_text: str) -> bool:
+    return WS_RE.sub("", old_text) == WS_RE.sub("", new_text)
+
+
+def _is_pom_version_pair(old_text: str, new_text: str, is_pom: bool) -> bool:
+    if not is_pom:
+        return False
+    m_old = POM_VERSION_TAG_RE.match(old_text)
+    m_new = POM_VERSION_TAG_RE.match(new_text)
+    if not m_old or not m_new:
+        return False
+    return m_old.group(1) == m_new.group(1)
+
+
+def _row_filter_attrs(is_ws: bool, is_pom_ver: bool) -> str:
+    attrs = []
+    if is_ws:
+        attrs.append('data-ws-only="1"')
+    if is_pom_ver:
+        attrs.append('data-pom-ver="1"')
+    return (" " + " ".join(attrs)) if attrs else ""
 
 
 def _highlight_intraline(old_text: str, new_text: str) -> tuple:
@@ -164,7 +195,19 @@ def _flush_change_block(
     adds: List[tuple],
     sbs_rows: List[str],
     uni_rows: List[str],
-) -> None:
+    is_pom: bool = False,
+) -> tuple:
+    """
+    Rend un bloc de modifications (dels/adds) en SBS et Unifie.
+    Retourne (nb_lignes_reelles, nb_lignes_pom_ver, nb_lignes_ws).
+    """
+    block_ws = WS_RE.sub("", "".join(t for _, t in dels)) == WS_RE.sub(
+        "", "".join(t for _, t in adds)
+    )
+    real_count = 0
+    pom_ver_count = 0
+    ws_count = 0
+
     max_len = max(len(dels), len(adds))
     for i in range(max_len):
         has_d = i < len(dels)
@@ -172,39 +215,65 @@ def _flush_change_block(
         if has_d and has_a:
             ln_o, txt_o = dels[i]
             ln_n, txt_n = adds[i]
+            is_ws = block_ws or _is_ws_only_pair(txt_o, txt_n)
+            is_pv = (not is_ws) and _is_pom_version_pair(txt_o, txt_n, is_pom)
+            if is_ws:
+                ws_count += 1
+            elif is_pv:
+                pom_ver_count += 1
+            else:
+                real_count += 1
+            fattrs = _row_filter_attrs(is_ws, is_pv)
             hi_o, hi_n = _highlight_intraline(txt_o, txt_n)
             sbs_rows.append(
-                f'<tr>'
+                f'<tr class="chg-row"{fattrs}>'
                 f'<td class="ln ln-mod">{ln_o}</td><td class="code sbs-del">{hi_o}</td>'
                 f'<td class="ln ln-mod">{ln_n}</td><td class="code sbs-add">{hi_n}</td>'
                 f'</tr>'
             )
+            uni_rows.append(
+                f'<tr class="uni-del chg-row"{fattrs}><td class="ln">{ln_o}</td><td class="ln"></td><td class="code">-{html.escape(txt_o)}</td></tr>'
+            )
+            uni_rows.append(
+                f'<tr class="uni-add chg-row"{fattrs}><td class="ln"></td><td class="ln">{ln_n}</td><td class="code">+{html.escape(txt_n)}</td></tr>'
+            )
         elif has_d:
             ln_o, txt_o = dels[i]
+            is_ws = block_ws or (txt_o.strip() == "")
+            if is_ws:
+                ws_count += 1
+            else:
+                real_count += 1
+            fattrs = _row_filter_attrs(is_ws, False)
             sbs_rows.append(
-                f'<tr>'
+                f'<tr class="chg-row"{fattrs}>'
                 f'<td class="ln ln-del">{ln_o}</td><td class="code sbs-del">{html.escape(txt_o)}</td>'
                 f'<td class="ln ln-empty"></td><td class="code sbs-empty"></td>'
                 f'</tr>'
             )
+            uni_rows.append(
+                f'<tr class="uni-del chg-row"{fattrs}><td class="ln">{ln_o}</td><td class="ln"></td><td class="code">-{html.escape(txt_o)}</td></tr>'
+            )
         else:
             ln_n, txt_n = adds[i]
+            is_ws = block_ws or (txt_n.strip() == "")
+            if is_ws:
+                ws_count += 1
+            else:
+                real_count += 1
+            fattrs = _row_filter_attrs(is_ws, False)
             sbs_rows.append(
-                f'<tr>'
+                f'<tr class="chg-row"{fattrs}>'
                 f'<td class="ln ln-empty"></td><td class="code sbs-empty"></td>'
                 f'<td class="ln ln-add">{ln_n}</td><td class="code sbs-add">{html.escape(txt_n)}</td>'
                 f'</tr>'
             )
-    for ln_o, txt_o in dels:
-        uni_rows.append(
-            f'<tr class="uni-del"><td class="ln">{ln_o}</td><td class="ln"></td><td class="code">-{html.escape(txt_o)}</td></tr>'
-        )
-    for ln_n, txt_n in adds:
-        uni_rows.append(
-            f'<tr class="uni-add"><td class="ln"></td><td class="ln">{ln_n}</td><td class="code">+{html.escape(txt_n)}</td></tr>'
-        )
+            uni_rows.append(
+                f'<tr class="uni-add chg-row"{fattrs}><td class="ln"></td><td class="ln">{ln_n}</td><td class="code">+{html.escape(txt_n)}</td></tr>'
+            )
     dels.clear()
     adds.clear()
+    return real_count, pom_ver_count, ws_count
 
 
 def _parse_file_diffs(patch_text: str, max_lines: int) -> tuple:
@@ -253,12 +322,19 @@ def render_diff_html(patch_text: str, max_lines: int, base_ref: str = "Avant", t
         adds: List[tuple] = []
         old_ln = 0
         new_ln = 0
+        is_pom = _is_pom_file(fd["path"])
+        f_real = 0
+        f_pv = 0
+        f_ws = 0
 
         for line in fd["lines"]:
             m = HUNK_HEADER_RE.match(line)
             if m:
                 if dels or adds:
-                    _flush_change_block(dels, adds, sbs_rows, uni_rows)
+                    r, pv, ws = _flush_change_block(dels, adds, sbs_rows, uni_rows, is_pom=is_pom)
+                    f_real += r
+                    f_pv += pv
+                    f_ws += ws
                 old_ln = int(m.group(1))
                 new_ln = int(m.group(2))
                 ctx = html.escape(line)
@@ -275,7 +351,10 @@ def render_diff_html(patch_text: str, max_lines: int, base_ref: str = "Avant", t
                 continue
             else:
                 if dels or adds:
-                    _flush_change_block(dels, adds, sbs_rows, uni_rows)
+                    r, pv, ws = _flush_change_block(dels, adds, sbs_rows, uni_rows, is_pom=is_pom)
+                    f_real += r
+                    f_pv += pv
+                    f_ws += ws
                 txt = line[1:] if line.startswith(" ") else line
                 esc = html.escape(txt)
                 sbs_rows.append(
@@ -291,14 +370,29 @@ def render_diff_html(patch_text: str, max_lines: int, base_ref: str = "Avant", t
                 new_ln += 1
 
         if dels or adds:
-            _flush_change_block(dels, adds, sbs_rows, uni_rows)
+            r, pv, ws = _flush_change_block(dels, adds, sbs_rows, uni_rows, is_pom=is_pom)
+            f_real += r
+            f_pv += pv
+            f_ws += ws
 
         anchor = f"file-{idx}"
         fpath_esc = html.escape(fd["path"])
+        tags_html = []
+        if is_pom:
+            tags_html.append('<span class="tag-pill tag-pom">pom.xml</span>')
+        if f_pv > 0:
+            tags_html.append(f'<span class="tag-pill tag-pv">{f_pv} ver.</span>')
+        if f_ws > 0:
+            tags_html.append(f'<span class="tag-pill tag-ws">{f_ws} esp./fmt</span>')
         blocks.append(
-            f'<details class="file-card" id="{anchor}" open>'
+            f'<details class="file-card" id="{anchor}" '
+            f'data-file-path="{fpath_esc}" '
+            f'data-is-pom="{"1" if is_pom else "0"}" '
+            f'data-real-count="{f_real}" '
+            f'data-pv-count="{f_pv}" '
+            f'data-ws-count="{f_ws}" open>'
             f'<summary class="file-head">'
-            f'<span class="file-name">{fpath_esc}</span>'
+            f'<span class="file-name">{fpath_esc} {" ".join(tags_html)}</span>'
             f'<span class="file-stats"><span class="add">+{fd["added"]}</span> <span class="del">-{fd["deleted"]}</span></span>'
             f'</summary>'
             f'<div class="view-sbs">'
@@ -328,7 +422,7 @@ def build_html(report: dict, patch_text: str, max_patch_lines: int) -> str:
     for idx, f in enumerate(report["files"]):
         badge_cls = f"badge-{f['status'].lower()}"
         file_rows.append(
-            f"<tr>"
+            f"<tr class='summary-file-row' data-file-path='{html.escape(f['path'])}'>"
             f"<td><span class='badge {badge_cls}'>{html.escape(f['status'])}</span></td>"
             f"<td><a href='#file-{idx}' class='file-link'><code>{html.escape(f['path'])}</code></a></td>"
             f"<td class='num add'>+{f['added']}</td>"
@@ -394,6 +488,16 @@ def build_html(report: dict, patch_text: str, max_patch_lines: int) -> str:
   .inl-add {{ background: #86efac; color: #052e16; border-radius: 2px; padding: 0 1px; }}
   .hunk-row {{ background: #eff6ff; color: #1d4ed8; font-weight: 600; padding: 3px 8px; border-top: 1px solid #bfdbfe; border-bottom: 1px solid #bfdbfe; }}
   .diff-empty, .diff-meta {{ padding: 12px; color: #64748b; font-size: 12px; }}
+  .filter-bar {{ display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; background: #fff; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px 14px; margin: 12px 0 18px; font-size: 12.5px; }}
+  .filter-bar label {{ display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 500; user-select: none; }}
+  .filter-stats {{ margin-left: auto; color: #475569; font-size: 12px; font-weight: 600; }}
+  .tag-pill {{ display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 700; margin-left: 4px; vertical-align: middle; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }}
+  .tag-pom {{ background: #fef3c7; color: #92400e; }}
+  .tag-pv {{ background: #e0e7ff; color: #3730a3; }}
+  .tag-ws {{ background: #e2e8f0; color: #475569; }}
+  body.hide-pom-ver tr[data-pom-ver="1"] {{ display: none; }}
+  body.hide-ws tr[data-ws-only="1"] {{ display: none; }}
+  .filtered-hidden {{ display: none !important; }}
   body.mode-sbs .view-uni {{ display: none; }}
   body.mode-uni .view-sbs {{ display: none; }}
 </style>
@@ -417,6 +521,14 @@ def build_html(report: dict, patch_text: str, max_patch_lines: int) -> str:
     <div class="card"><div class="label">Commits</div><div class="val">{len(report['commits'])}</div></div>
   </div>
 
+  <div class="filter-bar">
+    <strong>Filtrer le bruit :</strong>
+    <label><input type="checkbox" id="chkHidePomVer" onchange="applyFilters()"> Masquer changements de version (<code>pom.xml</code>)</label>
+    <label><input type="checkbox" id="chkHideWs" onchange="applyFilters()"> Masquer espaces, sauts de ligne &amp; formatage</label>
+    <button type="button" class="mode-btn" id="btnResetFilters" onclick="resetFilters()" style="display:none; padding:4px 10px; font-size:11.5px;">Réinitialiser</button>
+    <span class="filter-stats" id="filterStats"></span>
+  </div>
+
   <h2>Commits inclus</h2>
   <ul>{commit_items or '<li>Aucun nouveau commit.</li>'}</ul>
 
@@ -431,10 +543,62 @@ def build_html(report: dict, patch_text: str, max_patch_lines: int) -> str:
 
   <script>
     function setMode(m) {{
-      document.body.className = 'mode-' + m;
+      document.body.classList.toggle('mode-sbs', m === 'sbs');
+      document.body.classList.toggle('mode-uni', m === 'uni');
       document.getElementById('btnSbs').classList.toggle('active', m === 'sbs');
       document.getElementById('btnUni').classList.toggle('active', m === 'uni');
     }}
+
+    function applyFilters() {{
+      const hidePomVer = document.getElementById('chkHidePomVer').checked;
+      const hideWs = document.getElementById('chkHideWs').checked;
+      document.body.classList.toggle('hide-pom-ver', hidePomVer);
+      document.body.classList.toggle('hide-ws', hideWs);
+
+      const cards = document.querySelectorAll('.file-card');
+      const hiddenPaths = new Set();
+      let hiddenLines = 0;
+
+      cards.forEach(card => {{
+        const realCount = Number(card.dataset.realCount || 0);
+        const pvCount = Number(card.dataset.pvCount || 0);
+        const wsCount = Number(card.dataset.wsCount || 0);
+        const totalChanges = realCount + pvCount + wsCount;
+        const visibleChanges = realCount + (hidePomVer ? 0 : pvCount) + (hideWs ? 0 : wsCount);
+        const hiddenForCard = (hidePomVer ? pvCount : 0) + (hideWs ? wsCount : 0);
+        hiddenLines += hiddenForCard;
+
+        const shouldHideCard = (hidePomVer || hideWs) && totalChanges > 0 && visibleChanges === 0;
+        card.classList.toggle('filtered-hidden', shouldHideCard);
+        if (shouldHideCard) {{
+          hiddenPaths.add(card.dataset.filePath || '');
+        }}
+      }});
+
+      document.querySelectorAll('.summary-file-row').forEach(row => {{
+        const fp = row.dataset.filePath || '';
+        row.classList.toggle('filtered-hidden', hiddenPaths.has(fp));
+      }});
+
+      const statsEl = document.getElementById('filterStats');
+      const resetBtn = document.getElementById('btnResetFilters');
+      if (hidePomVer || hideWs) {{
+        const shown = cards.length - hiddenPaths.size;
+        statsEl.textContent = `${{shown}} / ${{cards.length}} fichiers affichés (${{hiddenPaths.size}} masqué(s), ${{hiddenLines}} modif. ignorée(s))`;
+        resetBtn.style.display = '';
+      }} else {{
+        statsEl.textContent = `${{cards.length}} fichier(s) — aucun filtre actif`;
+        resetBtn.style.display = 'none';
+      }}
+    }}
+
+    function resetFilters() {{
+      document.getElementById('chkHidePomVer').checked = false;
+      document.getElementById('chkHideWs').checked = false;
+      applyFilters();
+    }}
+
+    applyFilters();
   </script>
 </body>
 </html>
