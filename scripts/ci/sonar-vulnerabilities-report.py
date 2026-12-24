@@ -152,6 +152,8 @@ def fetch_measures(
             result[metric] = str(m["value"])
         elif m.get("period") and m["period"].get("value") is not None:
             result[metric] = str(m["period"]["value"])
+        elif m.get("periods") and isinstance(m["periods"], list) and m["periods"][0].get("value") is not None:
+            result[metric] = str(m["periods"][0]["value"])
     return result
 
 
@@ -201,34 +203,44 @@ def _fetch_issue_keys_in_new_code(
     types: str,
     insecure: bool,
 ) -> Set[str]:
-    keys: Set[str] = set()
-    page = 1
-    page_size = 500
-    while True:
-        params = {
-            "componentKeys": project_key,
-            "types": types,
-            "resolved": "false",
-            "inNewCodePeriod": "true",
-            "branch": branch,
-            "ps": page_size,
-            "p": page,
-        }
-        try:
-            data = sonar_get(base_url, token, "/api/issues/search", params, insecure=insecure)
-        except Exception as exc:
-            print(f"[WARN] Impossible de filtrer inNewCodePeriod : {exc}", file=sys.stderr)
-            break
-        issues = data.get("issues", [])
-        for issue in issues:
-            k = issue.get("key")
-            if k:
-                keys.add(k)
-        total = data.get("total", len(keys))
-        if page * page_size >= total or not issues or page >= 20:
-            break
-        page += 1
-    return keys
+    """
+    Recupere les cles d'issues presentes dans le New Code.
+    Tente d'abord `inNewCodePeriod=true` (SonarQube 9.x/10.x), puis `sinceLeakPeriod=true`
+    en fallback pour compatibilite SonarQube 8.9.
+    """
+    for param_name in ("inNewCodePeriod", "sinceLeakPeriod"):
+        keys: Set[str] = set()
+        page = 1
+        page_size = 500
+        had_error = False
+        while True:
+            params = {
+                "componentKeys": project_key,
+                "types": types,
+                "resolved": "false",
+                param_name: "true",
+                "branch": branch,
+                "ps": page_size,
+                "p": page,
+            }
+            try:
+                data = sonar_get(base_url, token, "/api/issues/search", params, insecure=insecure)
+            except Exception as exc:
+                print(f"[WARN] Impossible de filtrer {param_name} : {exc}", file=sys.stderr)
+                had_error = True
+                break
+            issues = data.get("issues", [])
+            for issue in issues:
+                k = issue.get("key")
+                if k:
+                    keys.add(k)
+            total = data.get("total", len(keys))
+            if page * page_size >= total or not issues or page >= 20:
+                break
+            page += 1
+        if keys or (not had_error and param_name == "sinceLeakPeriod"):
+            return keys
+    return set()
 
 
 def fetch_issues(
@@ -595,6 +607,30 @@ def write_html(path: Path, report: dict, board_svg: str = "", board_png_b64: str
     new_total = report["summary"].get("new_total", 0)
     old_total = max(0, report["summary"].get("total", 0) - new_total)
     new_vulns = report.get("new_vulnerabilities") or []
+    new_findings = [f for f in findings if f.get("is_new")]
+    new_by_type: Dict[str, int] = {}
+    new_by_sev: Dict[str, int] = {}
+    for nf in new_findings:
+        nt = nf.get("type") or "UNKNOWN"
+        ns = nf.get("severity") or "UNKNOWN"
+        new_by_type[nt] = new_by_type.get(nt, 0) + 1
+        new_by_sev[ns] = new_by_sev.get(ns, 0) + 1
+
+    def _m(key: str, fallback: str = "-") -> str:
+        val = measures.get(key)
+        return str(val) if val not in (None, "") else fallback
+
+    ov_vulns_txt = _m("vulnerabilities", str(by_type.get("VULNERABILITY", 0)))
+    ov_bugs_txt = _m("bugs", str(by_type.get("BUG", 0)))
+    ov_smells_txt = _m("code_smells", str(by_type.get("CODE_SMELL", 0)))
+    ov_hs_txt = _m("security_hotspots", str(by_type.get("SECURITY_HOTSPOT", 0)))
+    ov_dup_txt = f"{_m('duplicated_lines_density', '-')}%" if measures.get("duplicated_lines_density") not in (None, "") else "N/A"
+
+    nw_vulns_txt = _m("new_vulnerabilities", str(new_by_type.get("VULNERABILITY", len(new_vulns))))
+    nw_bugs_txt = _m("new_bugs", str(new_by_type.get("BUG", 0)))
+    nw_smells_txt = _m("new_code_smells", str(new_by_type.get("CODE_SMELL", 0)))
+    nw_hs_txt = _m("new_security_hotspots", str(new_by_type.get("SECURITY_HOTSPOT", 0)))
+    nw_dup_txt = f"{_m('new_duplicated_lines_density', '-')}%" if measures.get("new_duplicated_lines_density") not in (None, "") else "N/A"
 
     cov_val = qg.get("coverage")
     cov_str = f"{cov_val:.1f}%" if cov_val is not None else "N/A"
@@ -692,34 +728,58 @@ def write_html(path: Path, report: dict, board_svg: str = "", board_png_b64: str
   {links_html}
   {board_visual_html}
 
-  <h2>Vue SonarQube (New Code vs Overall Code)</h2>
+  <h2>Vue SonarQube (Nouvelles vs Total / Overall Code)</h2>
   <div class="view-tabs">
-    <button type="button" class="view-tab active" id="tabOverall" onclick="setSonarView('all')">Overall Code ({len(findings)})</button>
-    <button type="button" class="view-tab" id="tabNew" onclick="setSonarView('new')">New Code — Nouvelles detections ({new_total})</button>
+    <button type="button" class="view-tab active" id="tabOverall" onclick="setSonarView('all')">Total / Overall Code ({len(findings)})</button>
+    <button type="button" class="view-tab" id="tabNewVuln" onclick="setSonarView('new_vuln')">Nouvelles vulnérabilités ({len(new_vulns)})</button>
+    <button type="button" class="view-tab" id="tabNew" onclick="setSonarView('new')">New Code — Toutes nouvelles ({new_total})</button>
     <button type="button" class="view-tab" id="tabOld" onclick="setSonarView('old')">Anciennes / Existantes ({old_total})</button>
   </div>
 
   <div class="cards" id="cardsOverall">
     <div class="card"><div class="label">Quality Gate Sonar</div><div class="val"><span class="pill {sonar_qg_cls}">{html.escape(sonar_qg)}</span></div></div>
     <div class="card"><div class="label">Couverture (Gate &ge; {qg.get('threshold', 80):.0f}%)</div><div class="val">{cov_str} <span class="pill {cov_cls}">{html.escape(qg.get('coverage_status', 'NO_DATA'))}</span></div><div class="hint">Nouveau code : {new_cov_str}</div></div>
-    <div class="card"><div class="label">Vulnerabilites</div><div class="val">{html.escape(measures.get('vulnerabilities', str(by_type.get('VULNERABILITY', 0))))} {_rating_badge(measures.get('security_rating'))}</div><div class="hint">Nouvelles : {html.escape(measures.get('new_vulnerabilities', str(len(new_vulns))))}</div></div>
-    <div class="card"><div class="label">Bugs</div><div class="val">{html.escape(measures.get('bugs', str(by_type.get('BUG', 0))))} {_rating_badge(measures.get('reliability_rating'))}</div><div class="hint">Nouveaux : {html.escape(measures.get('new_bugs', '-'))}</div></div>
-    <div class="card"><div class="label">Code Smells</div><div class="val">{html.escape(measures.get('code_smells', str(by_type.get('CODE_SMELL', 0))))} {_rating_badge(measures.get('sqale_rating'))}</div><div class="hint">Nouveaux : {html.escape(measures.get('new_code_smells', '-'))}</div></div>
-    <div class="card"><div class="label">Security Hotspots</div><div class="val">{html.escape(measures.get('security_hotspots', str(by_type.get('SECURITY_HOTSPOT', 0))))} {_rating_badge(measures.get('security_review_rating'))}</div><div class="hint">Nouveaux : {html.escape(measures.get('new_security_hotspots', '-'))}</div></div>
-    <div class="card"><div class="label">Duplications</div><div class="val">{html.escape(measures.get('duplicated_lines_density', '-'))}%</div><div class="hint">Lignes de code : {html.escape(measures.get('ncloc', '-'))}</div></div>
+    <div class="card"><div class="label">Vulnerabilites</div><div class="val">{html.escape(ov_vulns_txt)} {_rating_badge(measures.get('security_rating'))}</div><div class="hint">Nouvelles : {html.escape(nw_vulns_txt)}</div></div>
+    <div class="card"><div class="label">Bugs</div><div class="val">{html.escape(ov_bugs_txt)} {_rating_badge(measures.get('reliability_rating'))}</div><div class="hint">Nouveaux : {html.escape(nw_bugs_txt)}</div></div>
+    <div class="card"><div class="label">Code Smells</div><div class="val">{html.escape(ov_smells_txt)} {_rating_badge(measures.get('sqale_rating'))}</div><div class="hint">Nouveaux : {html.escape(nw_smells_txt)}</div></div>
+    <div class="card"><div class="label">Security Hotspots</div><div class="val">{html.escape(ov_hs_txt)} {_rating_badge(measures.get('security_review_rating'))}</div><div class="hint">Nouveaux : {html.escape(nw_hs_txt)}</div></div>
+    <div class="card"><div class="label">Duplications</div><div class="val">{html.escape(ov_dup_txt)}</div><div class="hint">Lignes de code : {html.escape(_m('ncloc'))}</div></div>
     <div class="card"><div class="label">Total issues extraites</div><div class="val">{report['summary']['total']}</div><div class="hint">B:{counts.get('BLOCKER', 0)} C:{counts.get('CRITICAL', 0)} M:{counts.get('MAJOR', 0)}</div></div>
   </div>
 
   <div class="cards" id="cardsNew" style="display:none;">
     <div class="card"><div class="label">Quality Gate Sonar</div><div class="val"><span class="pill {sonar_qg_cls}">{html.escape(sonar_qg)}</span></div></div>
     <div class="card"><div class="label">Couverture New Code</div><div class="val">{new_cov_str} <span class="pill {new_cov_cls}">Gate {qg.get('threshold', 80):.0f}%</span></div><div class="hint">Global : {cov_str}</div></div>
-    <div class="card"><div class="label">Nouvelles Vulnerabilites</div><div class="val">{html.escape(measures.get('new_vulnerabilities', str(len(new_vulns))))} {_rating_badge(measures.get('new_security_rating'))}</div><div class="hint">Global : {html.escape(measures.get('vulnerabilities', '-'))}</div></div>
-    <div class="card"><div class="label">Nouveaux Bugs</div><div class="val">{html.escape(measures.get('new_bugs', '-'))} {_rating_badge(measures.get('new_reliability_rating'))}</div><div class="hint">Global : {html.escape(measures.get('bugs', '-'))}</div></div>
-    <div class="card"><div class="label">Nouveaux Code Smells</div><div class="val">{html.escape(measures.get('new_code_smells', '-'))} {_rating_badge(measures.get('new_maintainability_rating'))}</div><div class="hint">Global : {html.escape(measures.get('code_smells', '-'))}</div></div>
-    <div class="card"><div class="label">Nouveaux Hotspots</div><div class="val">{html.escape(measures.get('new_security_hotspots', '-'))} {_rating_badge(measures.get('new_security_review_rating'))}</div><div class="hint">Global : {html.escape(measures.get('security_hotspots', '-'))}</div></div>
-    <div class="card"><div class="label">Duplications New Code</div><div class="val">{html.escape(measures.get('new_duplicated_lines_density', '-'))}%</div><div class="hint">Nouvelles lignes : {html.escape(measures.get('new_lines', '-'))}</div></div>
-    <div class="card"><div class="label">Total Nouvelles issues</div><div class="val">{new_total}</div><div class="hint">Sur {report['summary']['total']} au total</div></div>
+    <div class="card"><div class="label">Nouvelles Vulnerabilites</div><div class="val">{html.escape(nw_vulns_txt)} {_rating_badge(measures.get('new_security_rating'))}</div><div class="hint">Global : {html.escape(ov_vulns_txt)}</div></div>
+    <div class="card"><div class="label">Nouveaux Bugs</div><div class="val">{html.escape(nw_bugs_txt)} {_rating_badge(measures.get('new_reliability_rating'))}</div><div class="hint">Global : {html.escape(ov_bugs_txt)}</div></div>
+    <div class="card"><div class="label">Nouveaux Code Smells</div><div class="val">{html.escape(nw_smells_txt)} {_rating_badge(measures.get('new_maintainability_rating'))}</div><div class="hint">Global : {html.escape(ov_smells_txt)}</div></div>
+    <div class="card"><div class="label">Nouveaux Hotspots</div><div class="val">{html.escape(nw_hs_txt)} {_rating_badge(measures.get('new_security_review_rating'))}</div><div class="hint">Global : {html.escape(ov_hs_txt)}</div></div>
+    <div class="card"><div class="label">Duplications New Code</div><div class="val">{html.escape(nw_dup_txt)}</div><div class="hint">Nouvelles lignes : {html.escape(_m('new_lines'))}</div></div>
+    <div class="card"><div class="label">Total Nouvelles issues</div><div class="val">{new_total}</div><div class="hint">B:{new_by_sev.get('BLOCKER', 0)} C:{new_by_sev.get('CRITICAL', 0)} M:{new_by_sev.get('MAJOR', 0)} / {report['summary']['total']} total</div></div>
   </div>
+
+  <details style="margin: 10px 0 18px;" open>
+    <summary style="cursor:pointer; font-size:13px; font-weight:700; color:#1e293b; margin-bottom:8px;">Tableau comparatif des métriques (Nouvelle version vs Total)</summary>
+    <table style="margin-bottom:0;">
+      <thead>
+        <tr>
+          <th>Métrique</th>
+          <th>Nouvelle version (New Code)</th>
+          <th>Total (Overall Code)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><strong>Quality Gate</strong></td><td><span class="pill {sonar_qg_cls}">{html.escape(sonar_qg)}</span></td><td><span class="pill {sonar_qg_cls}">{html.escape(sonar_qg)}</span></td></tr>
+        <tr><td><strong>Couverture (Gate &ge; {qg.get('threshold', 80):.0f}%)</strong></td><td>{new_cov_str} <span class="pill {new_cov_cls}">Gate {qg.get('threshold', 80):.0f}%</span></td><td>{cov_str} <span class="pill {cov_cls}">{html.escape(qg.get('coverage_status', 'NO_DATA'))}</span></td></tr>
+        <tr><td><strong>Vulnérabilités</strong></td><td>{html.escape(nw_vulns_txt)} {_rating_badge(measures.get('new_security_rating'))}</td><td>{html.escape(ov_vulns_txt)} {_rating_badge(measures.get('security_rating'))}</td></tr>
+        <tr><td><strong>Bugs</strong></td><td>{html.escape(nw_bugs_txt)} {_rating_badge(measures.get('new_reliability_rating'))}</td><td>{html.escape(ov_bugs_txt)} {_rating_badge(measures.get('reliability_rating'))}</td></tr>
+        <tr><td><strong>Code Smells</strong></td><td>{html.escape(nw_smells_txt)} {_rating_badge(measures.get('new_maintainability_rating'))}</td><td>{html.escape(ov_smells_txt)} {_rating_badge(measures.get('sqale_rating'))}</td></tr>
+        <tr><td><strong>Security Hotspots</strong></td><td>{html.escape(nw_hs_txt)} {_rating_badge(measures.get('new_security_review_rating'))}</td><td>{html.escape(ov_hs_txt)} {_rating_badge(measures.get('security_review_rating'))}</td></tr>
+        <tr><td><strong>Duplications</strong></td><td>{html.escape(nw_dup_txt)} (nouvelles lignes : {html.escape(_m('new_lines'))})</td><td>{html.escape(ov_dup_txt)} (lignes : {html.escape(_m('ncloc'))})</td></tr>
+        <tr><td><strong>Total issues extraites</strong></td><td><strong>{new_total}</strong> <span class="muted">(B:{new_by_sev.get('BLOCKER', 0)} C:{new_by_sev.get('CRITICAL', 0)} M:{new_by_sev.get('MAJOR', 0)})</span></td><td><strong>{report['summary']['total']}</strong> <span class="muted">(B:{counts.get('BLOCKER', 0)} C:{counts.get('CRITICAL', 0)} M:{counts.get('MAJOR', 0)})</span></td></tr>
+      </tbody>
+    </table>
+  </details>
 
   <h2>Anomalies detectees</h2>
   <div class="filter-bar">
@@ -758,12 +818,15 @@ def write_html(path: Path, report: dict, board_svg: str = "", board_png_b64: str
 
 <script>
 function setSonarView(mode) {{
-  document.getElementById("fPeriod").value = mode;
-  document.getElementById("tabOverall").classList.toggle("active", mode === "all");
-  document.getElementById("tabNew").classList.toggle("active", mode === "new");
-  document.getElementById("tabOld").classList.toggle("active", mode === "old");
-  document.getElementById("cardsOverall").style.display = (mode === "new") ? "none" : "grid";
-  document.getElementById("cardsNew").style.display = (mode === "new") ? "grid" : "none";
+  if (mode === "new_vuln") {{
+    document.getElementById("fPeriod").value = "new";
+    document.getElementById("fType").value = "VULNERABILITY";
+  }} else {{
+    document.getElementById("fPeriod").value = mode;
+    if (document.getElementById("fType").value === "VULNERABILITY") {{
+      document.getElementById("fType").value = "all";
+    }}
+  }}
   applyFilters();
 }}
 
@@ -784,8 +847,10 @@ function applyFilters() {{
     if (vis) shown++;
   }});
   document.getElementById("filterCount").textContent = shown + " / " + rows.length + " affichee(s)";
+  const isNewVulnTab = (period === "new" && type === "VULNERABILITY");
   document.getElementById("tabOverall").classList.toggle("active", period === "all");
-  document.getElementById("tabNew").classList.toggle("active", period === "new");
+  document.getElementById("tabNewVuln").classList.toggle("active", isNewVulnTab);
+  document.getElementById("tabNew").classList.toggle("active", period === "new" && !isNewVulnTab);
   document.getElementById("tabOld").classList.toggle("active", period === "old");
   document.getElementById("cardsOverall").style.display = (period === "new") ? "none" : "grid";
   document.getElementById("cardsNew").style.display = (period === "new") ? "grid" : "none";
